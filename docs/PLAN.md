@@ -108,7 +108,8 @@ Services still crash (NOTES.md, "Normal boot"); that is for the milestones that 
 - [x] The lock screen opened with a finger once (seen by the user, run m5-i-1), with the shine moving over "slide to unlock" off (NOTES.md, "Touch").
 - [x] It ignored 20 swipes in m7-c-1, because the sound service crashed again and again (NOTES.md, "Touch"). Fixed in the overlay, unlocked in m7-d-1.
 - [ ] Bring that shine back when drawing is fast enough: take `CACHE_CHANGES` out of `tools/patch_rootfs.py`.
-- [ ] Buttons: power and volume. There is no Home button, so no way out of an app yet.
+- [x] Buttons: power, volume, and Home as a swipe. Done by the user's decision after `btn3` (`logs/m5-l-1.txt`); the five repetitions of the pass condition and the scrolling comparison weren't done.
+      `btn1` ran (`logs/m5-j-1.txt`): volume right, power counted a bounce as a press, and swipes from the edges do nothing in iOS. Both causes are in NOTES.md. `btn2` has both fixed: Home by swipe and volume work on the phone (`logs/m5-k-1.txt`). `btn3`: power turns the screen dark and wakes it (NOTES.md, "Phone run with power"). Steps, each with its own image: `btn1` buttons in the log; `btn2` Home and volume into iOS; `btn3` power, with the screen dark and waking. Home, decided by the user on 2026-12-28: a swipe up from the left two thirds of the bottom edge, caught in touchd; the right third stays with iOS (Control Center).
 - [x] How far software drawing gets: about 15 pictures per second, usable but choppy (NOTES.md, "Speed without a GPU driver").
 
 **Pass:** the lock screen, unlocked with a finger. **Passed 2026-12-27.** Buttons are still open.
@@ -206,7 +207,8 @@ Services still crash (NOTES.md, "Normal boot"); that is for the milestones that 
 - [x] Why drawing is slow (`logs/m7-f-2.txt`, NOTES.md "Why it is slow"): the processor is never idle while scrolling, and three loops of Apple's software renderer take about 41 % of its time.
 - [ ] Faster versions of those three loops in QuartzCore, through the overlay (`tools/patch_rootfs.py`). Only if the GPU driver gets stuck, which makes them unnecessary. Test: scrolling in Settings, 14.1 pictures per second before.
 - [ ] 1512 MHz with the L2 at 1134, which needs two supplies raised. Helps, because drawing is limited by the processor: at most 1.47 times.
-- [ ] Several cores, battery and charging, sound, Wi-Fi, sleep. Phone calls are not a goal.
+- [ ] **Next:** the battery level in iOS (HANDOFF.md).
+- [ ] Several cores, charging, sound, Wi-Fi, sleep. Phone calls are not a goal.
 
 ## Open questions (for the user)
 

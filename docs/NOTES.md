@@ -396,6 +396,156 @@ Logs `logs/m5-a-1.txt` (120 s, before the cache fix), `m5-b-1.txt` (60 s, after)
   works is untested: we have no sound driver.
 - `firmware/build/var-m7-c-1.hfsx` is `/private/var` after m7-c-1.
 
+### Buttons: reading (2026-12-28, nothing built)
+
+Sources: `reference/mako-kernel` (`5efc0d8`); a file that isn't checked out comes with `git -C reference/mako-kernel show HEAD:PATH`. Short names: *keypad* `drivers/input/keyboard/pmic8xxx-keypad.c`,
+*pwrkey* `drivers/input/misc/pmic8xxx-pwrkey.c`, *irq* `drivers/mfd/pm8xxx-irq.c`, *core* `drivers/mfd/pm8921-core.c`, *pm8921.h* `include/linux/mfd/pm8xxx/pm8921.h`, *gpio* `drivers/gpio/pm8xxx-gpio.c`,
+*misc* `drivers/mfd/pm8xxx-misc.c`, *board* `arch/arm/mach-msm/lge/mako/board-mako-pmic.c`. Values marked "computed" follow from the source, nobody has read them back from the phone.
+
+**Asking for the present state needs no interrupt.** The chip's interrupt registers start at `0x1BB` (core:33). Write the block number to `0x1C0` (irq:33), read `0x1C3`, the present state of its 8 lines (irq:36, :349) [source].
+LK reads keys the same way (`reference/lk/dev/pmic/pm8921/pm8921.c:177`, `pm8921_hw.h:113`).
+
+| Button | How to ask | Basis |
+|---|---|---|
+| Power | block 6, bit 3: 1 while pressed (release has its own line, bit 2) | pm8921.h:60, :61; pwrkey:185; LK `pm8921.c:212`, `include/dev/pm8921.h:133` [source] |
+| Volume | the keypad controller, below | [source] |
+
+**Keypad controller**, all [source]:
+
+| Register | Meaning | Value for us (computed) |
+|---|---|---|
+| `0x148` control | bits 0-1 waiting events (gray code: 1 one, 3 two, 2 some lost), 2-4 rows, 5-6 columns, 7 on (keypad:45-58, :336) | `0x00`, then `0x80` |
+| `0x149` scan | bit 0 read mode, 1-2 debounce (ms / 5 - 1), 3-5 pause (log2 of ms), 6-7 row hold (32 kHz cycles) (keypad:60-65, :440-450) | `0xAC` for 15 ms, 32 ms, 91500 ns |
+| `0x14B`, `0x14C` | newest and older state, one row per read, 0 = pressed (keypad:77-82) | row 0: bit 0 down, bit 1 up |
+
+- Order when starting, "otherwise it might get into FSM stuck state" (keypad:522): control without bit 7, scan, column pins, row pin, then control with bit 7.
+- Reading (keypad:160-261): set bit 0 of `0x149`, wait 63 us, read 5 rows of `0x14C` if there were two events, read 5 rows of `0x14B`, wait 125 us, clear bit 0. Always 5 rows, although we have one (:221).
+  Several rows come from the same address read again and again (`msm_ssbi_pa_read_bytes`, the SSBI driver).
+- Pins: GPIO n has register `0x150 + n - 1`, six banks, written one after another with bit 7 and the bank number in bits 4-6 (gpio:28, :377-418).
+  Columns, GPIO 1 to 5 (keypad:551): `85 90 A4 B0 C0 D0`. Row, GPIO 9 (keypad:540): `85 9A AA BC C4 D0` (computed). Mako's board files give GPIO 1 to 5 and 9 no other job.
+  "Supply S4" in there only chooses which existing 1.8 V rail the pin compares with; no supply changes.
+- Our board is `rev_11`, `HW_REV_1_1` (`board_lge.h:34`, `devices_lge.c:57`), after `HW_REV_C`, so it isn't swapped (board:629): **column 0 is down, column 1 up** [source]. One row, so both at once can't give a false key.
+
+**Power key settings**, `0x01C` [source]: bits 0-2 delay, 1/64 s doubled per step, so 0 is 15.6 ms and 7 is 2 s (pwrkey:28, :150); bit 7 pull-up. The same register's bits 3-7 are what `reset_not_off` sets
+(`probe/board.c`, misc:27-34). Without them a reset becomes a switch-off, so change bits 0-2 only, by read and write back.
+
+**Long press on power, in hardware.** The chip can reset by itself, without the processor: `0x01F` bit 3 switches that on, `0x01E` bit 0 chooses restart (1) or off (0) (misc:40-51, :856) [source].
+- Nothing in the kernel for mako calls `pm8xxx_hard_reset_config`; only `drivers/mfd/pmic8058.c:733` does, for another chip. LK's PM8921 code doesn't touch `0x01E` or `0x01F` either. So the chip's default or LG's own bootloader decides [source for the absence; what our phone has is unread].
+- No source we have says how long the press must be. The phone's manual says to hold it for at least 10 s when it hangs; web pages say 8 to 20 s [reported].
+- So: read `0x01C`, `0x01E`, `0x01F` in the first run, write none of the last two, and press for less than 1 s. It is a useful emergency exit, so leave it as it is. After such a reset the RAM log may be lost and the phone may start what is on its eMMC [unverified].
+- iOS itself shows "slide to power off" after about 3 s. Its power-off ends in `halt_restart` (shim.c), which resets [source for ours].
+
+**Both volume buttons during a reset:** Qualcomm's LK goes into download mode when it finds both pressed, into recovery with up and fastboot with down (`reference/lk/app/aboot/aboot.c:5584`) [source for LK, unverified for LG's]. So press nothing while a run ends.
+
+**Who uses the power chip's registers** (`0x00500000`), all without a lock [source]:
+
+| Who | When |
+|---|---|
+| loader, `reset_not_off` (`probe/board.c`) | before iOS |
+| `speed_report`, `speed_up` (speed.c), then `gpu_prepare` (gpu_client.c:654) | one after another in `display_start` (display.c:517) |
+| touch thread, `supply()` (touch.c) | started after those, twice at its start, never again |
+| `speed_test_start` | only in `--speed-test` images, which have no display |
+
+`speed_tick` and `speed_state`, in the timer interrupt, read the clock block's temperature sensors, not the power chip. The GPU keeps the value read earlier (`gpu_supply`). So a button thread that the touch thread starts
+after its two `supply()` calls is the only user from then on and needs no lock. 5420Xnu had exactly this bug: two users without a lock, and touch died (its DEVLOG.md:653) [reported].
+`pmic()` in touch.c doesn't look at the "denied" bit that Linux checks; a denied transfer ends as -1 after 1 ms, which has to count as "unknown", not as a press.
+
+**How the others send buttons** [source]: a second collection in the HID descriptor, consumer page, report 2, one byte: bit 0 Home (`0x40`), 1 power (`0x30`), 2 volume up (`0xE9`), 3 volume down (`0xEA`)
+(`m0xnu/tools/iosbin/touchd.c:128`, `5420Xnu/iosbin/exytouchd.c:90`, sent at :505). Both also know a second way, keyboard events through `IOHIDEventSystemClient`, which needs a connection to a service that our touchd doesn't have
+(it starts as a boot task); with only the HID device they use report 2. Both only pass on the present state, so a press shorter than one poll is lost.
+
+### Buttons in the log, as built (`btn1.img`, 2026-12-28; phone run below)
+
+- `xnu/buttons.c`: a thread that asks for the power key and the keypad every 8 ms and writes each press and release to the log ("button:"), with totals in the 10 s report ("buttons, down and up").
+  iOS doesn't get them yet. `touch.c` starts it after its last use of the power chip. Its first line shows `0x01C`, `0x01F`, `0x01E`, `0x10A` and the keypad as the bootloader left them.
+- It writes only: `0x01C` bits 0-2 (to 0, and only if bits 3-7 are as the loader set them), `0x148`, `0x149`, the pins `0x150` to `0x154` and `0x158`, and the line selector `0x1C0`.
+- `touch.c`, `trace_edge`: for touches that start in the lowest 160 pixels, the first 10 positions with their times ("from the bottom edge"), to choose the strip for the Home swipe.
+- Test: `probe/emulate_buttons_all.sh firmware/build/btn1`, the image's code on a model of the chip. Any other write fails it, and so does another order of the setup. A first version went on reading when
+  the chip hadn't answered the request for read mode; now it takes nothing over and asks again. Guess in the model: the event counter goes back to 0 when read mode ends (Linux seems to rely on it). If it doesn't, "keypad read" in the
+  report rises by 125 a second.
+- Older emulator tests on `btn1`: display 115 of 115 as they should; kernel part, programs, OpenGL, Mesa and storage give the same results as h2, test by test. Not repeated, because nothing they check has changed: `mesa_drm_test.sh`, `quartz_shaders.sh`.
+- Built with touchd-ro3, glbundle4 and rootfs-ro3.hfsx, like h2. Copies from before: `firmware/build/before-btn1`.
+
+### Phone run with the buttons in the log (`logs/m5-j-1.txt`, `btn1.img`, 2026-12-28): NOT fully passed
+
+- **Volume: right.** Five presses each and once both together, every one in the log once, down and up; no transfer without an answer; the keypad was read 24 times for 24 changes, so its event counter does go back to 0 [measured].
+- **Power: one too many.** Six in the log for five asked for. The second lasted 9 ms and came 18 ms after the first ended (84180, 84198, 84207 ms), so the contact bounced; the chip's own 1/64 s delay didn't stop it
+  [measured; that it was a bounce is inferred]. The power key needs a debounce of our own: take a change over only after it has held for about 40 ms.
+- **Long press:** `0x01F` is `0xFF`, so the chip's own hard reset is **on**, and `0x01E` is `0xEB`, bit 0 set: it **restarts**, not off [measured; meaning from misc:40-51]. After how long is still unknown (manual: at least 10 s [reported]). Keep presses short.
+- Everything else as h2: 811 pictures, 0 underruns, 3423 GPU jobs, 0 lost, 0 faults. Touch works.
+- **Swipes from the edges do nothing in iOS** (seen by the user: neither Control Center nor Notification Center). All six swipes from the bottom begin at y = 2559, the very last row, and the ones from the top at 6 to 22 [measured], so the touch screen isn't the cause.
+
+### Why swipes from the edges do nothing [source: Apple's code, shared cache of 13G36]
+
+A real iPhone's touch controller marks a touch that came over the edge (`kIOHIDDigitizerEventFromEdgeFlat`, bit 10, and `...FromEdgeTip`, bit 11, `reference/IOHIDFamily/IOHIDFamily/IOHIDEventTypes.h:787`). Our HID report can't say that.
+- UIKit makes 2, 1 or 3 of the mark (0x24eb76c8), kept as the touch's `_edgeType`.
+- `UIScreenEdgePanGestureRecognizer` always asks for these marks (`_shouldUseGrapeFlags`, 0x257dc54c, returns 1; SpringBoard's own class calls the same one). `-[_UIScreenEdgePanRecognizer setShouldUseGrapeFlags:]` (0x2537d810)
+  keeps that if the switch at 0x36727e14 is set, and it is 1.
+- `_incorporateInitialTouchAtLocation:...` (0x2537d914): with that setting and a touch without mark 1 or 2 (0x2537db34) it goes to 0x2537de96, sets state 2 (0x2537e5b8), and the recognizer fails (0x257dc66c).
+  Without the setting only the position counts: within 13 points of the edge (0x24f1a0cc).
+- Way out, not tried: `setShouldUseGrapeFlags:` always keeps 0, by turning the `beq` at 0x2537d814 into a `b` (`09d0` to `09e0`) in `CACHE_CHANGES` of `tools/patch_rootfs.py`. Two bytes, and all edge swipes go by position (also "back" in apps).
+  m0xnu sets the mark itself, through a connection that our touchd doesn't have.
+- Not known: whether anything after this stops the gesture too. Only a phone run shows that.
+
+### Home by a swipe, volume into iOS, edge swipes by position, as built (`btn2.img`, 2026-12-28; works on the phone, below)
+
+- **Home:** `user/edge.h`, called by touchd for every state of the touch screen. A single finger that comes down in the last 40 of 2560 rows and the left two thirds is held back. Up 160 rows, more than sideways: Home is pressed for 60 ms, and iOS never sees the finger.
+  Anything else goes to iOS from where it began: a tap (then 40 ms long), a second finger, 60 columns sideways, or 300 ms without a decision. The right third and everything higher up goes through at once.
+- **Buttons to iOS:** HID report 2 (Home, power, volume up, volume down), as m0xnu and 5420Xnu. The kernel keeps the last 16 changes in `kern.n4touch` and touchd sends one per round, so short presses aren't lost while iOS is busy. Power is in the log only; touchd leaves its bit out.
+  `struct touch_state` has grown, so kernel and touchd have to be of the same version.
+- **Power key:** a change counts at once, then none for 40 ms. `btn1.img` fails the test with the bounce of run m5-j-1 in it, `btn2.img` passes.
+- **Edge swipes:** the two bytes at 0x2537d814, in `CACHE_CHANGES` of `tools/patch_rootfs.py`. For all programs, also "back" from the left edge.
+- **Tests:** `user/touchd_test.c` runs touchd.c on the computer with the user's six swipes, taps, two fingers and button bursts (command in its head); seven deliberate mistakes in the code were all noticed. `probe/emulate_buttons_all.sh`.
+  No emulator can show whether iOS really opens the Control Center or goes Home.
+- Built with touchd-btn2, mesatest-gl1b, glbundle4, rootfs-btn2.hfsx. Copies from before: `firmware/build/before-btn2`.
+
+### Phone run with Home and volume (`logs/m5-k-1.txt`, `btn2.img`, 2026-12-28): works, but the five repetitions weren't done
+
+- Seen by the user: everything seems to work, except sleeping and waking, which `btn2` doesn't have (power is only in the log). The user tried things freely, not by the list, so it isn't recorded which of the edge gestures were tried.
+- Measured: 4 swipes in the left two thirds, each one Home press; 1 in the right third, left to iOS. Volume up 3 times, down 4 times, each in the log and handed to iOS once, down and up. Power 2 presses, no bounce counted.
+  819 pictures, 0 underruns, 6149 GPU jobs, 0 lost, 0 faults, no panic.
+- Still to do from the pass condition: five times from Settings to Home and back, and the scrolling speed against m6-q-1. Both fit into the run of `btn3`.
+
+### Power button, light and display sleep: reading for `btn3` (2026-12-28)
+
+**The light** [source: `lm3530_bl.c` and `board-mako-display.c` in `reference/mako-kernel`; TI's datasheet SNVS606L, sections 8.3.18, 8.4.1, 8.5]
+- LM3530, I2C address 0x38 on GSBI1. Register `0x10` is the setup, `0xA0` the brightness (Linux: 0x02 to 0x72). Linux switches off by writing 0 to `0x10`, then pulls GPIO 24 of the power chip low; on: GPIO high, 1 ms, `0xA0`, `0x10` = 0x17.
+- Bit 0 of `0x10` at 0 alone is "shutdown": converter and current sink off, about 1 uA. The low GPIO also resets the registers. **So GPIO 24 and the power chip aren't needed.** The registers can be read, so the bootloader's own values can be put back.
+- GSBI1: control `0x12440000`, QUP `0x12460000` (`devices-8064.c:52`, `:68`); bus clock `0x009029C0` bit 4, QUP clock `0x009029C8` and `0x009029CC` (`clock-8960.c:66-68`), set as for GSBI3; data GPIO 20, clock GPIO 21, function 1, 8 mA, no pull
+  (`board-mako-gpiomux.c:77`, `:211`). Its other users on Linux (sound amplifier, SlimPort, NFC) aren't used by us.
+- **The panel can stay awake.** Linux's way to sleep it (`mipi_lgit.c:133`) is DSI commands, GPIO 57 and three supplies, and waking needs the whole setup again. A dark light is enough to look dark; it costs power, which nobody has measured.
+
+**What iOS does** [source: Apple's code; QuartzCore in the shared cache, SpringBoard, the kernel's IOMobileFramebuffer]
+- SpringBoard fades the light, then `BKSDisplayServicesSetScreenBlanked(1)`. For waking it calls `...WillUnblank`, waits until its layers are committed, then `SetScreenBlanked(0)` (0x869d4).
+- QuartzCore, off (0x22fff660): an empty swap (0x22fff2ac: three layers without a surface), `SwapWait` for it, then `RequestPowerChange(0)`. The result isn't looked at.
+- QuartzCore, on: `RequestPowerChange(1)`, then before drawing `SwapWait` with mode 3, "is the power on" (0x22fff7e8), until the answer isn't "busy" (`0xE00002D5`); then ordinary swaps.
+- Kernel: `RequestPowerChange` (0x80d34cc4) returns "unsupported" (`0xE00002C7`) while byte `+0xa1b` is 0, which it is with us, m0xnu and 5420Xnu. Mode 3 (0x80d37dac) looks at `+0x9bc`, which is always 1 with us, so the answer is "on" at once.
+  With `+0xa1b` set, `+0x9bc` would change and method 277 be called, which the iPhone's driver uses for its hardware (0x80d4f0f0). While `+0x9c0` is 0 waiting for swaps would then fail.
+- **So our driver has to answer nothing new.** It must complete the empty swap, which it does. An empty swap means "dark", the next picture on the screen means "light". Runs without sleep have 0 empty swaps, m5-e-1 has 2 [measured].
+
+**Why 5420Xnu stopped after waking: not known for certain.** Reported: the lock screen came, then no more swaps, GPU jobs or vsync messages to programs, while its own vsync went on (DEVLOG:660), and with real buttons and a finger it worked (:695), so its author
+blamed the fake input. No code was changed for it that the log mentions. Its fake keys take the same way as real ones (its `touch.c:500`), so that isn't an explanation by itself. What fits [inferred]: QuartzCore turns vsync messages off
+after three without anything to draw (0x23004424 to 0x23004456), so a lock screen that stands still looks exactly like this. Our shine is off, so ours will stand still too: **no swaps after waking is no failure; not reacting to a finger is.**
+
+**System sleep.** With the light off SpringBoard gives up its "NoIdleSleepAssertion" after 1 s (0x4177a2, `allowIdleSleep` 0x418870). The kernel may then put the whole phone to sleep, for which we have no code. In m5-e-1 it didn't in 125 s, with USB plugged in [measured]. Without USB: unknown.
+
+### Power button, light and sleep, as built (`btn3.img`, 2026-12-28; works on the phone, below)
+- **Light** (`xnu/light.c`): a thread of its own on GSBI1. It reads `0x10` and `0xA0` at the start; if that fails, bit 0 is off or the brightness is 0, it leaves the light alone ("WON'T GO DARK" in the log). Dark is 0 in `0x10`, light the value from the start; each is read back
+  and tried again until it is right. The brightness, GPIO 24, the power chip and voltages aren't touched. The I2C code moved from `touch.c` to `xnu/i2c.c`, for both buses; in the emulator the touch thread makes the same 12205 accesses as in `btn2.img`.
+- **When** (`xnu/display.c`): an empty swap means dark. Light comes at the second vsync after the next picture's address was written, when the screen has shown all its lines, so the old picture doesn't flash.
+- While dark iOS gets no fingers. 2 s before a run ends the light comes on and stays on. After a panic it may stay dark until the bootloader [unverified].
+- `touchd` passes power on. SpringBoard's `allowIdleSleep` (0x418870) does nothing, so its assertion against system sleep stays. iOS still doesn't dim or lock by itself; only the button does.
+- **Tests:** `probe/emulate_light_all.sh FOLDER [OLDER FOLDER]` (new, 13 runs and the comparison of the touch thread), `--sleep=1` in `emulate_display.py` (41 more or changed runs), power in `user/touchd_test.c`. All pass, and all earlier suites give the same as for `btn2.img`.
+  Not shown by them: whether the real LM3530 answers as in the data sheet, what values the bootloader leaves, and what iOS does after waking.
+- Built with touchd-btn3, mesatest-gl1b, glbundle4, rootfs-btn3.hfsx, `--direct --seconds 280` (the first touch in m5-k-1 came at about 95 s, so 160 s would be too short). Copies from before: `firmware/build/before-btn3`.
+
+### Phone run with power (`logs/m5-l-1.txt`, `btn3.img`, 280 s, 2026-12-28): works, with fewer repetitions than planned
+- Seen by the user: "it all works". The user calls the buttons done.
+- Measured: power pressed twice, each in the log and handed to iOS once. Two empty swaps, then the light off 4 ms after the first; the next press brought it back on 7 ms after it was asked for, about 0.3 s after the press. Three touches and a Home swipe worked after waking.
+  The bootloader leaves `0x10` = 0x17 (Linux's value) and `0xA0` = 0x91. 0 light problems, 3820 swaps, 0 underruns, 7398 GPU jobs, 0 lost, 0 faults, no panic.
+- **Not measured:** five times in a row (it was one sleep of 7 s), Settings and Home five times (one Home swipe), and steady scrolling against m6-q-1. The 50 ms per picture in this log isn't scrolling: about 20 pictures per second came
+  without a touch until the end, on the Home screen, where the Clock icon's second hand moves [inferred from the last picture].
+
 ### iOS sends the screen to sleep
 
 In run m5-e-1 the "Hello" screen froze at about 115 s: two swaps without a picture (iOS turning the screen off), then none, while the kernel and vsync went on

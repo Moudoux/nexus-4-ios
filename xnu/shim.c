@@ -236,6 +236,7 @@ static void reports(int all) {
     storage_report();
     display_report();
     touch_report();
+    light_report();
     speed_state();
     cache_report();
     if (gpu_report) gpu_report();
@@ -279,6 +280,7 @@ void tick(u32 user) {
         put_number(REG((uintptr_t)&shim_log + LOG_EXC + 0x304)); put(" system calls\n");
         reports(0);
     }
+    if (drivers && seconds + 2 >= run_seconds) light_end(); /* its thread needs a moment */
     if (seconds >= run_seconds) {
         if (drivers) display_end();
         reports(1);

@@ -53,8 +53,11 @@ SPRINGBOARD_CHANGES = {
     # that is on the phone (tools/make_var.py no longer sets it): ignore it.
     0x12F36: ("0843", "0846"),
     # -[SBBacklightController _userEventsDidIdle] does nothing: nobody touched the screen for a while, so dim it and
-    # lock. There is no button to wake it yet, and the lock screen's own delay doesn't look at SBAutoDimTime.
+    # lock. The lock screen's own delay doesn't look at SBAutoDimTime. Only the power button does it.
     0x418518: ("f0b5", "7047"),
+    # -[SBBacklightController allowIdleSleep] does nothing. It runs 1 s after the screen went dark and gives up the assertion
+    # that keeps the whole system awake; the kernel could then stop the processor, which we have no way back from.
+    0x418870: ("80b5", "7047"),
 }
 CACHE = "/System/Library/Caches/com.apple.dyld/dyld_shared_cache_armv7"  # all of Apple's libraries in one file
 CACHE_TEXT = 0x20000000
@@ -62,6 +65,9 @@ CACHE_CHANGES = {
     # -[_UIGlintyStringView addGlintyAnimations] does nothing: the shine that moves over "slide to unlock". The text
     # stays. Drawn without a GPU it takes 90 % of the processor, all the time.
     0x253A160C: ("f0b5", "7047"),
+    # -[_UIScreenEdgePanRecognizer setShouldUseGrapeFlags:] always keeps "no". Otherwise swipes from the edges need a mark that a real
+    # iPhone's touch controller puts on a touch that came over the edge, and that a HID report can't have. Without it the place counts.
+    0x2537D814: ("09d0", "09e0"),
 }
 OLD_PATH, NEW_PATH = b"/System/Library/Extensions/%s.bundle/%s\0", MODEM.rsplit("/", 1)[0].encode() + b"/%s\0"
 GL_PATH = {0x2263B4FB: (OLD_PATH.hex(), NEW_PATH.ljust(len(OLD_PATH), b"\0").hex())}  # in libGFXShared; both %s are the bundle's name

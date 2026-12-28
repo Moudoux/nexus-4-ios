@@ -61,4 +61,4 @@ else:
 for lo,hi in show:
     print('=====',hex(lo))
     for pc,ins,a,note in L:
-        if lo<=pc<hi and (note or ins[0]=='b' or ins.startswith(('cb','cmp','pop','it'))): print(hex(pc),ins,a,'  ;'+note if note else '')
+        if lo<=pc<hi and (note or ins.startswith(('b','cb','cmp','pop','it'))): print(hex(pc),ins,a,'  ;'+note if note else '')

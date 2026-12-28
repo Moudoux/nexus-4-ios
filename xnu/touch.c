@@ -1,11 +1,14 @@
-/* The Nexus 4's touch screen: a Synaptics chip (RMI4) on Qualcomm's I2C controller (QUP), read by a kernel thread.
+/* The Nexus 4's touch screen: a Synaptics chip (RMI4) on an I2C bus (i2c.c), read by a kernel thread.
  * Programs get the fingers from the sysctl kern.n4touch, as in m0xnu and 5420Xnu (GPL-3.0); kern.n4log takes a line
  * of text for the log.
  *
- * Sources, all in reference/mako-kernel: drivers/i2c/busses/i2c-qup.c, drivers/input/touchscreen/touch_synaptics.c,
- * drivers/regulator/pm8xxx-regulator.c, arch/arm/mach-msm/clock-8960.c and lge/mako/board-mako-{input,gpiomux}.c. */
+ * Sources, all in reference/mako-kernel: drivers/input/touchscreen/touch_synaptics.c,
+ * drivers/regulator/pm8xxx-regulator.c and arch/arm/mach-msm/lge/mako/board-mako-{input,gpiomux}.c. */
 #include "storage.h"
 #include "touch.h"
+#include "buttons.h"
+#include "i2c.h"
+#include "light.h"
 
 typedef uint32_t u32;
 #define REG(a) (*(volatile u32 *)(a))
@@ -29,8 +32,8 @@ static int pmic(u32 command) {
     }
     return -1;
 }
-static int pmic_read(u32 reg) { return pmic(SSBI_READ | reg << 8); }
-static int pmic_write(u32 reg, u32 value) { return pmic(reg << 8 | value); }
+int pmic_read(u32 reg) { return pmic(SSBI_READ | reg << 8); }
+int pmic_write(u32 reg, u32 value) { return pmic(reg << 8 | value); }
 
 /* The test register has banks: write the number to read one, with bit 7 to write it. The voltage is
  * base + (2 * program + fine) * step; a new one counts from the write to the control register. */
@@ -52,105 +55,15 @@ static int supply(u32 control, u32 program, u32 fine, u32 high_range) {
     return now >= 0 && (now & 0x9f) == (int)(0x80 | program) ? 0 : -1;
 }
 
-/* ---- I2C ---- */
-#define CLOCKS_PA 0x00900000u
+/* ---- the pins and the bus ---- */
 #define TLMM_PA 0x00800000u
-#define GSBI3_PA 0x16200000u
-#define QUP_PA 0x16280000u
 #define PIN(n) (0x1000 + 0x10 * (n))
 #define PIN_ATTENTION 6
-#define PIN_SDA 8
-#define PIN_SCL 9
 #define PIN_RESET 33
-enum { CONFIG = 0, STATE = 4, IO_MODE = 8, SW_RESET = 0xc, OPERATIONAL = 0x18, ERROR_FLAGS = 0x1c, ERROR_ENABLE = 0x20,
-       OUT_FIFO = 0x110, READ_COUNT = 0x208, IN_FIFO = 0x218, CLOCK = 0x400, STATUS = 0x404 };
-enum { TAG_START = 1 << 8, TAG_DATA = 2 << 8, TAG_STOP = 3 << 8, TAG_RECEIVE = 4 << 8 };
-#define ADDRESS 0x20u
-#define MOST_BYTES 16u /* in one go, well within the FIFO */
-static uintptr_t qup, tlmm;
-static u32 last_status;
-
-static int state_is(u32 mask, u32 value) {
-    for (u32 i = 0; i < 1000; i++) {
-        u32 state = REG(qup + STATE);
-        if (state & 4 && (state & mask) == value) return 1;
-        delay_us(1);
-    }
-    return 0;
-}
-static int go_to(u32 state) {
-    if (!state_is(0, 0)) return 0;
-    REG(qup + STATE) = state;
-    return state_is(3, state);
-}
-
-/* Up to two words of tagged bytes; `receive` is how many come back. 0 when it worked. */
-static int transfer(u32 first, u32 second, uint8_t *to, u32 receive) {
-    REG(qup + SW_RESET) = 1;
-    if (!state_is(3, 0)) return 1;
-    REG(qup + CONFIG) = 0;
-    REG(qup + OPERATIONAL) = 0xff0;
-    REG(qup + ERROR_ENABLE) = 0x7c;
-    REG(qup + CONFIG) = 2 << 8 | 0xf; /* I2C, 16 bits per entry */
-    REG(qup + CLOCK) = 0;
-    REG(qup + STATUS) = 0xfffffc;
-    if (!state_is(0x10, 0x10)) return 2;
-    REG(qup + IO_MODE) = 1 << 14 | 1 << 15; /* two entries per word */
-    REG(qup + READ_COUNT) = receive;
-    if (!go_to(1)) return 3;
-    REG(qup + CLOCK) = 3 << 8 | 28; /* 24 MHz to 384 kHz */
-    if (!go_to(3)) return 4;
-    REG(qup + OUT_FIFO) = first;
-    REG(qup + OUT_FIFO) = second;
-    if (!go_to(1)) return 5;
-    u32 got = 0;
-    for (u32 i = 0; i < 400; i++) {
-        delay_us(10);
-        u32 status = last_status = REG(qup + STATUS), operational = REG(qup + OPERATIONAL);
-        if (status & 0x38000fc || REG(qup + ERROR_FLAGS) & 0x7c) return 6;
-        while (got < receive && REG(qup + OPERATIONAL) & 1 << 5) {
-            u32 word = REG(qup + IN_FIFO);
-            to[got++] = word;
-            if (got < receive) to[got++] = word >> 16;
-        }
-        /* everything sent, and the bus free again */
-        if (got == receive && !(operational & 1 << 4) && !(status & 1 << 8)) return 0;
-    }
-    return 7;
-}
-
-static int read_registers(u32 reg, uint8_t *to, u32 bytes) {
-    for (u32 n; bytes; reg += n, to += n, bytes -= n) {
-        n = bytes < MOST_BYTES ? bytes : MOST_BYTES;
-        int failed = transfer(TAG_START | ADDRESS << 1 | (TAG_DATA | reg) << 16, TAG_START | ADDRESS << 1 | 1 | (TAG_RECEIVE | n) << 16, to, n);
-        if (failed) return failed;
-    }
-    return 0;
-}
-static int write_register(u32 reg, u32 value) {
-    return transfer(TAG_START | ADDRESS << 1 | (TAG_DATA | reg) << 16, TAG_STOP | value, 0, 0);
-}
-
-static void bus_on(void) {
-    uintptr_t clocks = ml_io_map(CLOCKS_PA, 0x4000), gsbi = ml_io_map(GSBI3_PA, 0x1000);
-    REG(clocks + 0x2a00) |= 1 << 4; /* GSBI3's bus clock, before anything touches the controller */
-    __asm__ volatile("dsb");
-    delay_us(10);
-    /* 24 MHz: PLL8 / 4 * 1/4, programmed with the counter in reset (bit 7) */
-    u32 ns = REG(clocks + 0x2a0c) & ~(0xff0000u | 0x7f | 1 << 8 | 1 << 9 | 1 << 11);
-    REG(clocks + 0x2a0c) = ns | 1 << 7;
-    REG(clocks + 0x2a08) = 1 << 16 | 0xfb;
-    ns = (ns & ~(1u << 7)) | 0xfc0000 | 2 << 5 | 3 << 3 | 3;
-    REG(clocks + 0x2a0c) = ns | 1 << 7;
-    REG(clocks + 0x2a0c) = ns | 1 << 8;
-    REG(clocks + 0x2a0c) = ns | 1 << 8 | 1 << 11;
-    REG(clocks + 0x2a0c) = ns | 1 << 8 | 1 << 11 | 1 << 9;
-    __asm__ volatile("dsb");
-    delay_us(10);
-    REG(tlmm + PIN(PIN_SDA)) = REG(tlmm + PIN(PIN_SCL)) = 1 << 2 | 3 << 6; /* function 1, 8 mA, no pull */
-    REG(gsbi) = 2 << 4;                                                     /* I2C */
-    __asm__ volatile("dsb");
-}
+static uintptr_t tlmm;
+static struct i2c bus = {.gsbi = 0x16200000, .controller = 0x16280000, .number = 3, .sda = 8, .scl = 9, .address = 0x20};
+static int read_registers(u32 reg, uint8_t *to, u32 bytes) { return i2c_read(&bus, reg, to, bytes); }
+static int write_register(u32 reg, u32 value) { return i2c_write(&bus, reg, value); }
 
 /* ---- the chip ---- */
 static uint8_t device_control, device_data, finger_data;
@@ -189,6 +102,31 @@ static int chip_start(void) {
     return read_registers(device_data + 1u, &enabled, 1); /* clears what is pending */
 }
 
+/* How a swipe up from the bottom edge begins: where the first touch is seen and the next few, with the time since. For choosing
+ * the strip in which touchd will take it as Home. One finger, and only touches that start in the lowest 160 pixels. */
+#define EDGE_FROM (TOUCH_HEIGHT - 320)
+#define EDGE_POINTS 10
+#define EDGE_MOST 40
+static void __attribute__((noinline)) trace_edge(const struct touch_state *now) {
+    static u32 was_down, points, started, count;
+    static uint16_t x[EDGE_POINTS], y[EDGE_POINTS], at[EDGE_POINTS];
+    u32 down = now->finger[0].down, ms = dgt() / 6750;
+    if (down && !was_down && now->finger[0].y >= EDGE_FROM && count < EDGE_MOST) { count++; points = 0; started = ms; at[0] = 0; }
+    else if (down && !was_down) points = EDGE_POINTS + 1; /* not one of these */
+    if (down && points < EDGE_POINTS) {
+        x[points] = now->finger[0].x;
+        y[points] = now->finger[0].y;
+        at[points++] = ms - started;
+    }
+    if (points && points <= EDGE_POINTS && (!down || points == EDGE_POINTS)) {
+        put("[shim] touch: from the bottom edge (x, y, ms):");
+        for (u32 i = 0; i < points; i++) { put(" "); put_number(x[i]); put(","); put_number(y[i]); put(","); put_number(at[i]); }
+        put(down ? " ...\n" : " up\n");
+        points = EDGE_POINTS + 1;
+    }
+    was_down = down;
+}
+
 /* 0, or why the chip has to start again. */
 static int fingers(void) {
     uint8_t device[2], raw[3 + 5 * FINGERS];
@@ -216,6 +154,7 @@ static int fingers(void) {
         put(next.count ? "[shim] touch: down " : "[shim] touch: up "); put_number(next.finger[0].x);
         put(", "); put_number(next.finger[0].y); put("\n");
     }
+    trace_edge(&next);
     next.sequence++;
     state = next;
     return 0;
@@ -232,8 +171,8 @@ static void run(void *unused, int result) {
     ssbi = ml_io_map(SSBI_PA, 0x1000);
     tlmm = ml_io_map(TLMM_PA, 0x4000);
     if (supply(0x0ca, 15, 1, 1) || supply(0x0d8, 6, 0, 0)) put("[shim] touch: a supply didn't take the setting\n");
-    bus_on();
-    qup = ml_io_map(QUP_PA, 0x1000);
+    buttons_start(); /* from here on the power chip is theirs */
+    i2c_start(&bus);
     for (;;) {
         chip_reset();
         int failed = chip_start();
@@ -244,7 +183,7 @@ static void run(void *unused, int result) {
         }
         last_failure = (u32)failed;
         if (state.count) lift();
-        if (++failures <= 5) { put("[shim] touch: problem "); put_number((u32)failed); put(", status "); put_hex(last_status); put("\n"); }
+        if (++failures <= 5) { put("[shim] touch: problem "); put_number((u32)failed); put(", status "); put_hex(bus.status); put("\n"); }
         sleep_ms(failures < 20 ? 100 : 5000);
     }
 }
@@ -271,6 +210,9 @@ static u32 asked;
 static int give_touch(struct sysctl_oid *oid, void *a, int b, void *request) {
     (void)a; (void)b;
     struct touch_state now = state;
+    now.ticks = dgt();
+    light_give(&now);
+    buttons_give(&now);
     asked++;
     return sysctl_opaque(oid, &now, sizeof now, request);
 }
@@ -304,4 +246,5 @@ void touch_report(void) {
     put(" times, "); put_number(failures);
     put(" problems, last "); put_number(last_failure);
     put("\n");
+    buttons_report();
 }

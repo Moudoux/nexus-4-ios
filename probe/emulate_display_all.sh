@@ -4,8 +4,8 @@
 #   emulate_display_all.sh firmware/build/h1
 #
 # One line per run; the whole output goes to FOLDER/emulated-display-NAME.txt. The faults early, deaf, notick, wrongbuffer and forgotten have to
-# FAIL, and without copying also oldentries, unflushed, unheld, ignored, wrongpage and wrongslot; everything else has to pass.
-# An image from before step h2 only gets the runs that copy. JOBS=N runs so many at once, for two lists at the same time.
+# FAIL (from btn3 on also soon and nolight), and without copying also oldentries, unflushed, unheld, ignored, wrongpage and wrongslot; everything else has to pass.
+# An image from before step h2 only gets the runs that copy. JOBS=N runs so many at once, for two lists at the same time; ONLY=REGEX takes only those runs.
 set -euo pipefail
 folder=$(realpath "$1")
 cd "$(dirname "$0")/.."
@@ -16,7 +16,7 @@ one() {
     out=$folder/emulated-display-$name.txt
     timeout 200 uv run -q --with unicorn probe/emulate_display.py "$folder" "$@" >"$out" 2>&1 || true
     result=$(grep -a -m 1 -E '^RESULT|Error' "$out" || echo 'no result')
-    case $name in *early | *deaf | *notick | *wrongbuffer | *forgotten | *oldentries | *unflushed | *unheld | *ignored | *wrongpage | *wrongslot) wanted=FAILED ;; esac
+    case $name in *early | *deaf | *notick | *wrongbuffer | *forgotten | *oldentries | *unflushed | *unheld | *ignored | *wrongpage | *wrongslot | *soon | *nolight) wanted=FAILED ;; esac
     if [[ $result == "RESULT: $wanted"* ]]; then wanted=ok; else wanted=WRONG; fi
     printf '%-6s%-24s %s | %s\n' "$wanted" "$name" "$result" "$(grep -a -m 1 '^late' "$out" || true) $(grep -a -m 1 'shown directly' "$out" || true)"
 }
@@ -45,4 +45,12 @@ export -f one
         for fault in deaf notick forgotten; do echo "direct-$fault --rule=direct --fault=$fault"; done
         for period in 15900 17400; do echo "direct-period$period --rule=direct --period=$period"; done
     fi
-} | xargs -P "${JOBS:-$(($(nproc) * 2 / 3))}" -I{} bash -c 'one {}' | sort -k2
+    if [[ $(arm-none-eabi-nm "$folder/shim.elf") == *" waking"* ]]; then
+        for rule in vsync timer direct; do
+            for seed in 1 2 3 4; do echo "sleep-$rule-seed$seed --rule=$rule --sleep=1 --seed=$seed"; done
+            for fault in soon nolight latelatch slow; do echo "sleep-$rule-$fault --rule=$rule --sleep=1 --fault=$fault"; done
+        done
+        for fault in noirq dies stuck nothing lost anywhere burst unitfault deadunits oddrows; do echo "sleep-direct-$fault --rule=direct --sleep=1 --fault=$fault"; done
+        for offset in 0 4 8 12 16; do echo "sleep-direct-offset$offset --rule=direct --sleep=1 --offset=$offset"; done
+    fi
+} | grep -E "${ONLY:-.}" | xargs -P "${JOBS:-$(($(nproc) * 2 / 3))}" -I{} bash -c 'one {}' | sort -k2

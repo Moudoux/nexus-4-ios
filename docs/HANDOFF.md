@@ -1,27 +1,40 @@
 # Handoff
 
-Written 2026-12-28, after step h2 passed on the phone (mdptable.img, h2.img); step h3 is read up on, not built. Update it when a milestone is done. Paste this into a new session:
+Written 2026-12-28, after step h2 passed on the phone (mdptable.img, h2.img); updated the same day after btn3; the next task is the battery level. Step h3 is read up on, not built. Update it when a milestone is done. Paste this into a new session:
 
 ```text
 Work in ~/Desktop/nexus-4-ios. Goal: run Apple's real 32-bit iOS 9.3.5 (13G36, iPhone 4S, n94ap) directly on my Nexus 4 (mako, APQ8064,
 Adreno 320, 16 GB), without Android or Linux underneath. Everything starts from RAM.
 
-Read CLAUDE.md, docs/PLAN.md and docs/NOTES.md first ("GPU" and everything after it matters most for this task).
+Read CLAUDE.md, docs/PLAN.md and docs/NOTES.md first (for this task: "The phone" and "Buttons: reading", for the power chip).
 
 WHERE WE ARE
-- Milestones 0 to 5 are done except the buttons: iOS boots from the eMMC, I can unlock it with a finger, touch works on the Home screen and in Settings.
+- The repo is public. Milestones 0 to 5 are done: iOS boots from the eMMC, I can unlock it with a finger, touch works on the Home screen and in Settings.
 - backboardd draws the screen through the GPU: about 26 pictures per second while scrolling, against about 14 to 15 with Apple's software renderer. SpringBoard and apps still draw their own layers in software.
 - Milestone 6 so far, all passed on the phone: our kernel part (xnu/gpu_client.c, calls in xnu/gpu_abi.h) runs jobs from programs in iOS, and Mesa 26.2.4 with freedreno
   draws through it: triangles, clearing, many triangles, a texture, blending, 300 buffers; straight to memory, in tiles, and with Mesa's own threads.
   Newest run, passed: logs/m6-q-1.txt, firmware/build/h2.img, backboardd on the GPU, pictures shown without copying: 6617 jobs, 0 lost, 0 OpenGL errors, 0 display underruns, nothing looked wrong. Run m6-k-2 (gl1b.img), had the GPU's own tests: all passed.
 - The kernel part flushes by page up to 1 MB, otherwise everything, and never with its lock held. The lock was held for 0.33 ms at most without another thread in between, apart from switching the GPU on or resetting it (4.2 ms; 17.7 ms in m6-o-1).
-- Steps a to g2 of milestone 6 have passed. What is left is making it faster and cleaner: this task.
+- Steps a to h2 of milestone 6 have passed. Safari and other apps haven't been checked.
 
-THIS TASK
+THIS TASK: THE BATTERY LEVEL (PLAN.md, "When it is done")
+iOS shows an empty, red battery (logs/m5-l-1-0.png). Goal: it shows the real level, and whether the phone is charging. Nothing is read or built, no phone run is approved. Only reading the chip: no charging settings, no voltages.
+Start by reading, then show me the plan before building:
+1. How Linux gets the level [to read, reference/mako-kernel]: drivers/power/pm8921-bms.c (the power chip's battery monitor, on in mako_defconfig; 10 mOhm, BATT_LGE, board-mako-pmic.c:490), pm8xxx-ccadc.c, pm8921-charger.c, and the table for BATT_LGE. Fetch files with
+   git -C reference/mako-kernel show HEAD:PATH. Which registers only have to be read? Does the monitor run after the bootloader? Is voltage alone good enough for a first step?
+2. What iOS asks: the kernel has IOPMPowerSource, AppleARMPMUCharger and AppleHDQGasGauge [their names are in the kernelcache]. xnu/build.py turns the device tree's "charger" off (TOP_OFF). Which driver or properties do powerd and SpringBoard read, and does a low level make iOS shut down or warn?
+3. What 5420Xnu and m0xnu do about it.
+Take care: only the button thread (xnu/buttons.c) may use the power chip's registers while iOS runs, without a lock. So the battery has to be read in that thread, without delaying the buttons.
+Base: as btn3.img (touchd-btn3, mesatest-gl1b, glbundle4, rootfs-btn3.hfsx, --direct). New names (bat1 and so on); don't overwrite btn1.img to btn3.img.
+
+DONE: HOME AND THE BUTTONS (btn1 to btn3; NOTES.md, "Buttons: reading" to "Phone run with power"). Logs m5-j-1, m5-k-1, m5-l-1. Never repeated five times in a row, and scrolling wasn't compared with m6-q-1 again: do both in the next phone run.
+Tests: probe/emulate_buttons_all.sh, probe/emulate_light_all.sh, probe/emulate_display_all.sh, user/touchd_test.c. A run needs about 280 s in iOS (--seconds 280, 400 for run_image.sh): the lock screen takes about 80 s.
+
+PUT OFF: FASTER SCROLLING, step h3 (only if scrolling still bothers me)
 Make scrolling faster by fixing three things in our own kernel part (PLAN.md, milestone 6, steps h1 to h3). No phone run is approved.
 State: 1 and 2 are done, both passed on the phone. 1: h1.img, logs/m6-o-1.txt, no faster. 2: mdptable.img (logs/m6-p-1.txt: DMA_P reads through unit 0, context 0) and h2.img (logs/m6-q-1.txt): 38.4 ms per picture instead of 41.7 in the same run,
 26.1 pictures per second against 24.0, 0 faults, 0 refused, 0 underruns. Build with --direct from now on. h2.img used touchd-ro3, glbundle4, rootfs-ro3.hfsx; the emulator's tests use touchd-ro3test and mesatest-gl1b.
-NEXT: Home and the buttons, not 3 (PLAN.md, "When it is done"). 3 is put off, only if scrolling still bothers me. Its reading is done (NOTES.md, "Flushing the whole cache less often: reading for step h3"), nothing is built, and its plan is: flush once before a picture's first job and once after its last.
+NEXT: the battery level, not 3. 3 is put off, only if scrolling still bothers me. Its reading is done (NOTES.md, "Flushing the whole cache less often: reading for step h3"), nothing is built, and its plan is: flush once before a picture's first job and once after its last.
 Images now complete pictures by the screen's interrupt, 0.05 ms after its vsync; --compare-vsync brings the old rule back every other 2 s. Copies from before are in firmware/build/before-h1. The screen runs at 58.9 Hz.
 Baseline for 3: m6-q-1, rule direct, reports from 100 to 140 s, 38.4 ms per picture; 7.7 to 8.4 flushes of everything per picture, 3.0 to 3.2 ms. Differences below about 5 % can't be seen between two runs, so compare both ways within one image again, in turns.
 Older baseline: logs/m6-n-1.txt, ro3.img (glbundle4, touchd-ro3, rootfs-ro3.hfsx; the emulator's tests use touchd-ro3test), steady scrolling in Settings, reports from 80 to 110 s [measured]: 20.1, 23.3 and 24.4 pictures per second, 41 to 50 ms each.
@@ -49,7 +62,7 @@ Do them one at a time, each in its own image with its own measurement, or nobody
      xnu/build.py turns it off, --uncached leaves it on). With write-combined surfaces copy_surface has to call forget(), which made the copy slower (4.9 ms against 3.6), so decide 2 first.
    - A missing flush gives wrong pixels that come and go. The emulator's faults nobefore, unflushed, early, onepage and firstmap have to stay noticed.
 
-The display code has its own test, probe/emulate_display_all.sh firmware/build/NAME (115 runs, about 2 minutes); it knows showing directly too (--rule=direct and turns). Changes to the kernel part need all emulator tests and faults again.
+The display code has its own test, probe/emulate_display_all.sh firmware/build/NAME (154 runs, about 2 minutes; ONLY=REGEX for some); it knows showing directly and sleep too (--rule=direct and turns, --sleep=1). The light: probe/emulate_light_all.sh firmware/build/NAME firmware/build/btn2. Changes to the kernel part need all emulator tests and faults again.
 How to measure: tools/analysis/hot.py LOG CACHE 0 --image=firmware/build/NAME --bundle=firmware/build/BUNDLE says where backboardd's time goes. Per picture: the difference between two reports, divided by the swaps between them
 (NOTES.md, "Why the waits got longer, ...", has the table). The gaps between pictures are in "vsyncs between swaps".
 A run passes if nothing looks wrong, 0 underruns, 0 lost jobs, 0 faults, no OpenGL error, lock at most 1 ms apart from "GPU on or reset", and the number the change is about has gone down. Ask me to scroll steadily in Settings for 20 s.
@@ -104,7 +117,6 @@ GOOD TO KNOW
 
 ALSO PLANNED (the order is in PLAN.md, "When it is done")
 1. 1512 MHz with the L2 at 1134, if still needed. It raises the supplies S3 and L24 from 1050 to 1150 mV: tell me the risk and ask first.
-2. Buttons (power, volume) and a way to press Home: the phone has no such button, so I can't leave an app now.
 Also open: battery reads 0 %, no sound driver, and the shine over "slide to unlock" is off (CACHE_CHANGES in tools/patch_rootfs.py) until drawing is fast enough.
 If the GPU gets stuck for good: faster versions of the three software loops (addresses in NOTES.md), an estimated 21 pictures per second.
 

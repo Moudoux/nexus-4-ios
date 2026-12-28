@@ -14,6 +14,7 @@
 #include "layout.h"
 #include "screen_table.h"
 #include "storage.h"
+#include "light.h"
 
 typedef uint32_t u32;
 #define REG(a) (*(volatile u32 *)(a))
@@ -97,6 +98,9 @@ static int units_on;
 static const char *direct_off = "not asked for", *refusal = "none"; /* why every picture, or the last refused one, is copied */
 static u32 directs, refused, left_slots, faults;
 static struct screen_fault first_fault;
+
+/* iOS woke up: how many more vsyncs until the light may go on. One until the screen has the picture, one until all its lines are the new ones. */
+static u32 dark, waking;
 
 static u32 taken_at, taken_turn, last_taken, last_taken_turn, written_at, queued_at;
 
@@ -393,10 +397,17 @@ void display_swap_begin(uint8_t *self) {
     u32 gap = vsyncs - last_swap;
     gaps[gap < 15 ? gap : 15]++;
     last_swap = vsyncs;
-    if (!surface) { /* iOS turns the screen off; we keep the last picture */
+    if (!surface) { /* iOS turns the screen off (docs/NOTES.md, "Power button, light and display sleep"); we keep the last picture, in the dark */
+        waking = 0;
+        dark = 1;
+        light_want(0);
         if (no_surface++ < 20) { put("[shim] empty swap at vsync "); put_number(vsyncs); put("\n"); }
         if (direct_on) leave_slot(); /* completing this one gives iOS the surface back */
         return;
+    }
+    if (dark) {
+        dark = 0;
+        waking = 2;
     }
     if (!mdp || !buffers[0] || !buffers[1]) return;
     u32 start = dgt();
@@ -446,6 +457,7 @@ static int vsync_gated(void *self, void *a, void *b, void *c, void *d) {
         if (flipped && syncs != flipped_at) /* the screen has left whatever it showed before */
             for (u32 i = 0; i < 2; i++) if (!direct_on || i != slot) let_go(&slots[i]);
         flipped = waited = 0;
+        if (waking && !--waking) light_want(1);
         if (FIELD(self, PENDING)) fb_swap_complete(self, 1);
     }
     if (units_on) direct_check();
@@ -514,7 +526,7 @@ int display_start(void *self, void *provider) {
             interrupt_line(MDP_LINE, 1);
         }
     }
-    if (started) { speed_report(); speed_up(); if (gpu_prepare) gpu_prepare(); touch_start(); }
+    if (started) { speed_report(); speed_up(); if (gpu_prepare) gpu_prepare(); light_start(); touch_start(); }
     return started;
 }
 

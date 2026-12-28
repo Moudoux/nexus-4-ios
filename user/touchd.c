@@ -1,10 +1,12 @@
 /* Turns the touches from the kernel's touch driver (xnu/touch.c) into a touch screen that iOS knows: a virtual HID
  * device. launchd starts it as its "keybag" boot task, in place of keybagd --init (tools/patch_rootfs.py), so before
  * most of iOS and without a way to reach other services. A HID device needs none.
+ * It also has the volume buttons and Home, which is a swipe from the bottom edge (edge.h). The power button makes iOS sleep and wake.
  * The idea and what the device has to say about itself come from 5420Xnu's exytouchd.c (GPL-3.0). */
 #include <stddef.h>
 #include <stdint.h>
 #include "touch.h"
+#include "edge.h"
 
 typedef const void *CFTypeRef;
 extern const CFTypeRef kCFBooleanTrue;
@@ -46,6 +48,9 @@ static const uint8_t descriptor[] = {
     0x05, 0x0d, 0x09, 0x04, 0xa1, 0x01, 0x85, 0x01, /* a touch screen, report 1 */
     FINGER, FINGER, FINGER, FINGER, FINGER,
     0x05, 0x0d, 0x09, 0x54, 0x25, FINGERS, 0x75, 0x08, 0x95, 0x01, 0x81, 0x02, 0xc0, /* how many */
+    /* The buttons, report 2: Home, power, volume up, volume down, as m0xnu and 5420Xnu have them. */
+    0x05, 0x0c, 0x09, 0x01, 0xa1, 0x01, 0x85, 0x02, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x04,
+    0x09, 0x40, 0x09, 0x30, 0x09, 0xe9, 0x09, 0xea, 0x81, 0x02, 0x75, 0x04, 0x95, 0x01, 0x81, 0x03, 0xc0,
     /* backboardd takes as the phone's touch screen only a device with a "multi-point digitizer" (0x0d, 0x0c) that is
      * built in and part of the display (its code at 0x261a2). Report 3 is never sent. */
     0x05, 0x0d, 0x09, 0x0c, 0xa1, 0x01, 0x85, 0x03,
@@ -69,6 +74,27 @@ static CFTypeRef screen(void) {
     CFDictionarySetValue(about, text("Built-In"), kCFBooleanTrue);
     CFDictionarySetValue(about, text("DisplayIntegrated"), kCFBooleanTrue);
     return IOHIDUserDeviceCreate(0, about);
+}
+
+#define HOME 1
+#define POWER 2
+/* Of the kernel's button bits: the same order, one further up behind Home. */
+static uint8_t button_bits(uint8_t kernel) { return (uint8_t)(kernel << 1); }
+
+static void send_buttons(CFTypeRef device, uint8_t bits) {
+    static uint8_t sent;
+    if (bits == sent) return;
+    uint8_t report[2] = {2, sent = bits};
+    static int told;
+    int failed = IOHIDUserDeviceHandleReport(device, report, sizeof report);
+    if (told++ < 100) say(failed ? "touchd: buttons refused" : bits & HOME ? "touchd: Home" : bits & POWER ? "touchd: power" : bits ? "touchd: volume" : "touchd: buttons up");
+}
+
+/* Whether iOS has to hear of it. */
+static int differs(const struct touch_state *a, const struct touch_state *b) {
+    for (int i = 0; i < FINGERS; i++)
+        if (a->finger[i].down != b->finger[i].down || (a->finger[i].down && (a->finger[i].x != b->finger[i].x || a->finger[i].y != b->finger[i].y))) return 1;
+    return 0;
 }
 
 int main(int count, char **arguments) {
@@ -97,9 +123,18 @@ int main(int count, char **arguments) {
     say("touchd: HID device made");
 
     struct touch_state now, before = {0};
+    struct edge edge = {0};
+    uint32_t changes = 0, home_since = 0;
+    uint8_t home = 0, volume = 0;
     for (int reported = 0;; usleep(8000)) {
         size_t size = sizeof now;
-        if (sysctlbyname("kern.n4touch", &now, &size, 0, 0) || now.sequence == before.sequence) continue;
+        if (sysctlbyname("kern.n4touch", &now, &size, 0, 0)) continue;
+        if (edge_filter(&edge, &now)) { home = HOME; home_since = now.ticks; }
+        else if (home && now.ticks - home_since >= 60 * TOUCH_TICKS_PER_MS) home = 0;
+        if (now.changes - changes > BUTTON_CHANGES) changes = now.changes - BUTTON_CHANGES;
+        if (changes != now.changes) volume = button_bits(now.buttons[changes++ % BUTTON_CHANGES]); /* one each time, so that iOS sees all */
+        send_buttons(device, home | volume);
+        if (!differs(&now, &before)) continue;
         uint8_t report[2 + 6 * FINGERS] = {1};
         for (int i = 0; i < FINGERS; i++) {
             uint8_t *at = report + 1 + 6 * i;

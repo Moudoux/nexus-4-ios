@@ -21,6 +21,9 @@ void storage_report(void);
 /* From touch.c */
 void touch_start(void);
 void touch_report(void);
+/* From light.c */
+void light_end(void); /* from the timer interrupt, shortly before a run ends: on, and it stays on */
+void light_report(void);
 /* From speed.c */
 void speed_report(void);
 void speed_tick(void);

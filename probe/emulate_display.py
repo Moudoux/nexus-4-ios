@@ -1,12 +1,15 @@
 """Run the display code (xnu/display.c) as it is in the finished image, on a model of the screen, the interrupt and the kernel's timer.
 
-    uv run --with unicorn probe/emulate_display.py FOLDER [--rule=timer|vsync|compare|direct|turns] [--seconds=N] [--offset=MS] [--period=US] [--seed=N] [--fault=NAME]
+    uv run --with unicorn probe/emulate_display.py FOLDER [--rule=timer|vsync|compare|direct|turns] [--seconds=N] [--offset=MS] [--period=US] [--seed=N] [--sleep=1] [--fault=NAME]
 
 FOLDER is the one xnu/build.py --display makes next to the image. The driver starts at display_start, the screen's interrupt comes in
 through aic_read, as in iOS, and pictures through the driver's queue. The kernel's functions are stand-ins, so this finds mistakes of our
 logic and of the compiled code, but not whether a kernel function does what its stand-in does, or when MDP really takes a new address.
 --offset puts the screen's vsync that long after our timer's tick, --period sets the time between two. An image from before step h1
 runs too, for comparison. --rule overrides what the image was built with.
+
+--sleep=1 (from btn3 on): every 1.5 s iOS sleeps, with two empty swaps and then nothing for a while. The light has to be off once an empty swap is
+completed, and on again soon after the next picture, but not before the screen has shown all of that.
 
 Always checked: nothing is copied into a buffer while the screen reads it; each picture is completed once, in order, after a vsync since its
 address was written, with the right pixels; iOS's vsync notice keeps coming, at the screen's or the timer's rate; an interrupt ends.
@@ -23,7 +26,7 @@ Has to go on, by copying where needed: deadunits (nothing answers), alreadyon (a
 Has to be noticed: oldentries (as keeps, but the units' answers are right), unflushed (the cache isn't), unheld (our hold doesn't count), ignored (the
 screen doesn't use the table), wrongpage (it gets one page wrong), wrongslot (the table of the picture on the screen is changed).
 Broken in a way that has to be noticed: early (the vsync is reported 8 ms too soon), deaf (the interrupt doesn't start our thread),
-notick (the timer never fires, and no interrupt), wrongbuffer (pictures go to the buffer on the screen), forgotten (a completed picture stays pending).
+soon and nolight (with --sleep: the light comes one vsync too early, or never), notick (the timer never fires, and no interrupt), wrongbuffer (pictures go to the buffer on the screen), forgotten (a completed picture stays pending).
 """
 import random
 import re
@@ -43,7 +46,7 @@ OFFSET = float(options["offset"]) * 1000 if "offset" in options else None
 dice = random.Random(int(options.get("seed", 1)))
 assert FAULT in (None, "noirq", "dies", "stuck", "nothing", "lost", "latelatch", "slow", "anywhere", "burst", "early", "deaf", "notick", "wrongbuffer", "forgotten",
                  "deadunits", "alreadyon", "noclock", "unitfault", "keeps", "oddrows", "offpage", "outside", "noprepare", "empty",
-                 "oldentries", "unflushed", "unheld", "ignored", "wrongpage", "wrongslot")
+                 "soon", "nolight", "oldentries", "unflushed", "unheld", "ignored", "wrongpage", "wrongslot")
 
 VIRT, PHYS, TMR, GICD, GICC, MDP = 0x80000000, 0xB0000000, 0x0208A000, 0x02000000, 0x02002000, 0x05100000
 BUFFERS, FB_BYTES, ROW, ROWS = 0xA0000000, 0x3C0000, 3072, 1280
@@ -75,6 +78,9 @@ NEW = "display_irq" in symbols  # from step h1 on
 DIRECT = RULE in ("direct", "turns")
 assert not DIRECT or "display_direct" in symbols, "an image from before step h2"
 
+SLEEPS = "sleep" in options
+assert not SLEEPS or "waking" in symbols, "an image from before btn3"
+
 log, notices, first_vsync, completed, submitted, excess = [], [], [], [], [], []
 time = 0.0  # us
 stop_at = None
@@ -103,6 +109,8 @@ class Screen:
 
 
 screen = Screen()
+# iOS's side of the light: since when a picture is there after an empty swap, and when the screen has shown all of its lines
+light = {"asleep": False, "asked": None, "begun": False, "whole": False, "dark": 0, "lit": 0}
 
 
 def vsync():
@@ -115,6 +123,8 @@ def vsync():
     if not (FAULT == "lost" and screen.vsyncs % 10 == 0) and not screen.reported:
         screen.status |= 0x80
     screen.reported = False
+    if light["asked"] and screen.written >= light["asked"]:
+        light["begun"], light["whole"] = True, light["begun"]
 
 
 def advance(us):
@@ -379,6 +389,38 @@ def deadline_after(a):
 def swap_id(swap): return word(swap + 0x100)
 
 
+def on_take(uc, access, address, size, value, data):
+    """The driver takes a swap from the queue."""
+    if not value:
+        return
+    if drawn_in[swap_id(value)] is None:
+        light.update(asleep=True, asked=None, begun=False, whole=False)
+    elif light["asleep"]:
+        light.update(asleep=False, asked=time)
+
+
+def on_light(uc, access, address, size, value, data):
+    if value:
+        check(not light["asleep"] and light["asked"] is not None, "light without a picture")
+        check(FAULT == "stuck" or light["whole"], "light before the screen has shown the whole new picture")
+        light.update(asked=None, begun=False, whole=False, lit=light["lit"] + 1)
+    else:
+        check(light["asleep"], "dark although iOS shows something")
+        light["dark"] += 1
+
+
+def check_light():
+    if "waking" in symbols:
+        check(light["asked"] is None or time - light["asked"] < (400_000 if FAULT in ("slow", "stuck") else 150_000), "it stays dark although iOS shows a picture")
+        if word(symbols["waking"]) == 2 and FAULT in ("soon", "nolight"):
+            set_word(symbols["waking"], FAULT == "soon")
+
+
+if "waking" in symbols:
+    uc.hook_add(UC_HOOK_MEM_WRITE, on_take, begin=PENDING, end=PENDING + 3)
+    uc.hook_add(UC_HOOK_MEM_WRITE, on_light, begin=symbols["wanted"], end=symbols["wanted"] + 3)
+
+
 def complete(a):
     swap = word(PENDING)
     check(a[0] == SELF and a[1] == 1 and swap, "a swap is completed that isn't there")
@@ -388,6 +430,7 @@ def complete(a):
     if surface is not None or screen.latched >= SLOTS or screen.address >= SLOTS:
         check(screen.address != 0x88B00000 and screen.written > submitted[number], "completed before its address was written")
         check(screen.last >= screen.written or FAULT == "stuck", f"picture {number} is completed {(screen.next - time) / 1000:.1f} ms before the screen's vsync")
+    check(surface is not None or "waking" not in symbols or not word(symbols["wanted"]), "still light after an empty swap")
     content = max(n for n in range(number + 1) if drawn_in[n] is not None)  # an empty swap leaves the picture before it
     check(shows(content), "the pixels")
     # iOS has the surface before this one back now, and may draw into it at once.
@@ -422,11 +465,13 @@ def ram(pa):
 
 def begin():
     call(symbols["display_swap_begin"], SELF)
+    check_light()
 
 
 def gate(a):
     check(a[0] == GATE, "the gate")
     call(a[1], SELF, 0, 0, 0, args5=0)
+    check_light()
 
 
 def notify(a):
@@ -498,14 +543,14 @@ def cache_flushed(a):
             s.dirty = False
 
 
-def submit():
+def submit(empty=False):
     """As iOS: a swap at the end of the queue, then the driver's method, under the gate."""
     free = [s for s in surfaces if s.free is not None]
     if not free:
         return False
     number = len(submitted)
     swap = OBJECTS + 0x10000 + number % 64 * 0x400
-    surface = None if FAULT == "empty" and number > 5 and dice.random() < 0.1 else max(free, key=lambda s: s.free)  # the one that came back last
+    surface = None if empty or FAULT == "empty" and number > 5 and dice.random() < 0.1 else max(free, key=lambda s: s.free)  # the one that came back last
     if surface and dice.random() < 0.3:  # or two surfaces would always meet the same two slots
         surface = dice.choice(free)
     if surface:
@@ -537,7 +582,7 @@ STAND_INS = {
     symbols["shim_putc"] & ~1: lambda a: log.append(chr(a[0] & 0x7F)),
     STUBS + 0x110: prepare, STUBS + 0x120: memory_done, STUBS + 0x130: retain_memory, STUBS + 0x140: release_memory,
     symbols["flush_whole_cache"] & ~1: cache_flushed,
-} | {symbols[name] & ~1: lambda a: 0 for name in ("speed_report", "speed_up", "gpu_prepare", "touch_start") if name in symbols}
+} | {symbols[name] & ~1: lambda a: 0 for name in ("speed_report", "speed_up", "gpu_prepare", "touch_start", "light_start") if name in symbols}
 DGT, SEGMENT = symbols["dgt"] & ~1, STUBS + 0x200
 # getPhysicalSegment, from a list of pages: push {r4}; ldr r3, [r0, #4]; lsrs r4, r1, #12; lsls r4, r4, #2; ldr r3, [r3, r4]; lsls r1, r1, #20;
 # lsrs r1, r1, #20; adds r3, r3, r1; rsb r1, r1, #4096; str r1, [r2]; mov r0, r3; pop {r4}; bx lr
@@ -728,7 +773,7 @@ def main():
                 set_word(slot, word(slot) ^ 1)
             begin_()
         globals()["begin"] = wrong_slot
-    end, drawn = SECONDS * 1e6, 600_000.0
+    end, drawn, nap = SECONDS * 1e6, 600_000.0, 1_500_000.0
     while time < end:
         interrupts()
         if RULE == "timer" and NEW:
@@ -743,6 +788,11 @@ def main():
             disarm()
             continue
         # The program draws for 20 to 50 ms once the queue has room; now and then it stops for a while.
+        if SLEEPS and nap <= time and drawn <= time and not word(QUEUE) and time < end - 1_500_000:
+            submit(empty=True)
+            submit(empty=True)
+            drawn, nap = time + dice.choice((0, 30_000, 250_000, 700_000)), time + 1_500_000
+            continue
         if drawn <= time and not word(QUEUE) and time < end - 300_000:
             for _ in range(2 if FAULT == "burst" else 1):
                 if not submit():
@@ -773,6 +823,11 @@ def main():
     if FAULT == "anywhere":
         print(f"{trap['come']} vsyncs at an instruction of ours")
         check(trap["come"] > SECONDS * 10, "too few of them")
+    if SLEEPS or FAULT == "empty" and "waking" in symbols:
+        print(f"dark {light['dark']} times, light {light['lit']} times")
+        check(light["dark"] >= 5 and light["lit"] == light["dark"] and word(symbols["wanted"]), "how often it was dark and light")
+    elif "waking" in symbols:
+        check(not light["dark"] and not light["lit"], "the light was switched without an empty swap")
     if not NEW:
         print("RESULT: PASSED (an image from before step h1)")
         return
