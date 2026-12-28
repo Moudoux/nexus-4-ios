@@ -1,0 +1,15 @@
+# Never commit these.
+# Apple, Google and Qualcomm files, and every image built from them
+/firmware/
+# Private: IMEI, calibration, possibly accounts
+/backup/
+# Logs and screenshots of the phone
+/logs/
+# Other projects, each with its own repository
+/reference/
+
+# Built or temporary
+/probe/out/
+/scratch/
+__pycache__/
+.ruff_cache/

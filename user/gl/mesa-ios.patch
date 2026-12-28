@@ -1,0 +1,197 @@
+--- a/meson.build
++++ b/meson.build
+@@ -159,7 +159,7 @@
+ 
+ with_any_opengl = with_opengl or with_gles1 or with_gles2
+ 
+-system_has_kms_drm = ['openbsd', 'netbsd', 'freebsd', 'gnu/kfreebsd', 'dragonfly', 'linux', 'sunos', 'android', 'managarm'].contains(host_machine.system())
++system_has_kms_drm = ['openbsd', 'netbsd', 'freebsd', 'gnu/kfreebsd', 'dragonfly', 'linux', 'sunos', 'android', 'managarm', 'darwin'].contains(host_machine.system())
+ 
+ gallium_drivers = get_option('gallium-drivers')
+ if gallium_drivers.contains('auto')
+@@ -1780,7 +1780,8 @@
+ endif
+ 
+ # Determine whether or not the rt library is needed for time functions
+-if host_machine.system() == 'windows' or cc.has_function('clock_gettime')
++# iOS 9 has neither: user/gl/missing.c brings its own.
++if ['windows', 'darwin'].contains(host_machine.system()) or cc.has_function('clock_gettime')
+   dep_clock = null_dep
+ else
+   dep_clock = cc.find_library('rt')
+--- a/src/compiler/glsl/ast_to_hir.cpp
++++ b/src/compiler/glsl/ast_to_hir.cpp
+@@ -2174,7 +2174,7 @@
+       break;
+ 
+    case ast_float16_constant:
+-      result = new(linalloc) ir_constant(float16_t(this->primary_expression.float16_constant));
++      result = new(linalloc) ir_constant(mesa::float16_t(this->primary_expression.float16_constant));
+       break;
+ 
+    case ast_float_constant:
+--- a/src/compiler/glsl/builtin_functions.cpp
++++ b/src/compiler/glsl/builtin_functions.cpp
+@@ -1197,7 +1197,7 @@
+    ir_variable *out_lowp_var(const glsl_type *type, const char *name);
+    ir_variable *out_highp_var(const glsl_type *type, const char *name);
+    ir_variable *as_highp(ir_factory &body, ir_variable *var);
+-   ir_constant *imm(float16_t f16, unsigned vector_elements=1);
++   ir_constant *imm(mesa::float16_t f16, unsigned vector_elements=1);
+    ir_constant *imm(float f, unsigned vector_elements=1);
+    ir_constant *imm(bool b, unsigned vector_elements=1);
+    ir_constant *imm(int i, unsigned vector_elements=1);
+@@ -6318,7 +6318,7 @@
+ }
+ 
+ ir_constant *
+-builtin_builder::imm(float16_t f16, unsigned vector_elements)
++builtin_builder::imm(mesa::float16_t f16, unsigned vector_elements)
+ {
+    return new(linalloc) ir_constant(f16, vector_elements);
+ }
+@@ -6360,7 +6360,7 @@
+ }
+ 
+ #define IMM_FP(type, val) (glsl_type_is_double(type)) ? imm(val) : \
+-   (glsl_type_is_float_16(type)  ? imm((float16_t)val) : imm((float)val))
++   (glsl_type_is_float_16(type)  ? imm((mesa::float16_t)val) : imm((float)val))
+ 
+ ir_dereference_variable *
+ builtin_builder::var_ref(ir_variable *var)
+--- a/src/compiler/glsl/ir.cpp
++++ b/src/compiler/glsl/ir.cpp
+@@ -691,7 +691,7 @@
+    memcpy(& this->value, data, sizeof(this->value));
+ }
+ 
+-ir_constant::ir_constant(float16_t f16, unsigned vector_elements)
++ir_constant::ir_constant(mesa::float16_t f16, unsigned vector_elements)
+    : ir_rvalue(ir_type_constant)
+ {
+    this->const_elements = NULL;
+--- a/src/compiler/glsl/ir.h
++++ b/src/compiler/glsl/ir.h
+@@ -51,7 +51,7 @@
+ 
+ #ifdef __cplusplus
+ 
+-using float16_t = mesa::float16_t;
++/* No alias: on 32-bit ARM with NEON, arm_neon.h has its own float16_t. */
+ 
+ /**
+  * \defgroup IR Intermediate representation nodes
+@@ -2224,7 +2224,7 @@
+    ir_constant(uint16_t u16, unsigned vector_elements=1);
+    ir_constant(unsigned int u, unsigned vector_elements=1);
+    ir_constant(int i, unsigned vector_elements=1);
+-   ir_constant(float16_t f16, unsigned vector_elements=1);
++   ir_constant(mesa::float16_t f16, unsigned vector_elements=1);
+    ir_constant(float f, unsigned vector_elements=1);
+    ir_constant(double d, unsigned vector_elements=1);
+    ir_constant(uint64_t u64, unsigned vector_elements=1);
+Binary files mesa-orig-tmp/src/compiler/isaspec/__pycache__/isa.cpython-314.pyc and mesa-src/src/compiler/isaspec/__pycache__/isa.cpython-314.pyc differ
+Binary files mesa-orig-tmp/src/compiler/nir/__pycache__/nir_algebraic.cpython-314.pyc and mesa-src/src/compiler/nir/__pycache__/nir_algebraic.cpython-314.pyc differ
+Binary files mesa-orig-tmp/src/compiler/nir/__pycache__/nir_intrinsics.cpython-314.pyc and mesa-src/src/compiler/nir/__pycache__/nir_intrinsics.cpython-314.pyc differ
+Binary files mesa-orig-tmp/src/compiler/nir/__pycache__/nir_opcodes.cpython-314.pyc and mesa-src/src/compiler/nir/__pycache__/nir_opcodes.cpython-314.pyc differ
+Binary files mesa-orig-tmp/src/compiler/__pycache__/builtin_types.cpython-314.pyc and mesa-src/src/compiler/__pycache__/builtin_types.cpython-314.pyc differ
+Binary files mesa-orig-tmp/src/freedreno/common/__pycache__/freedreno_dev_info.cpython-314.pyc and mesa-src/src/freedreno/common/__pycache__/freedreno_dev_info.cpython-314.pyc differ
+--- a/src/freedreno/drm/freedreno_bo.c
++++ b/src/freedreno/drm/freedreno_bo.c
+@@ -7,6 +7,7 @@
+  */
+ 
+ #include "util/os_mman.h"
++#include <drm_buffers.h>
+ 
+ #include "freedreno_drmif.h"
+ #include "freedreno_drm_perfetto.h"
+@@ -245,9 +246,7 @@
+    if (bo)
+       goto out_unlock;
+ 
+-   /* lseek() to get bo size */
+-   size = lseek(fd, 0, SEEK_END);
+-   lseek(fd, 0, SEEK_CUR);
++   size = drmBufferSize(dev->fd, handle);
+ 
+    bo = import_bo_from_handle(dev, size, handle);
+ 
+@@ -474,7 +473,7 @@
+    fd_bo_fini_fences(bo);
+ 
+    if (bo->map)
+-      os_munmap(bo->map, bo->size);
++      drmUnmapBuffer(bo->map, bo->size);
+ 
+    if (handle) {
+       simple_mtx_lock(&table_lock);
+@@ -618,8 +617,7 @@
+    if (ret) {
+       return NULL;
+    }
+-   return os_mmap(0, bo->size, PROT_READ | PROT_WRITE, MAP_SHARED,
+-                  bo->dev->fd, offset);
++   return drmMapBuffer(bo->dev->fd, offset, bo->size);
+ }
+ 
+ /* For internal use only, does not check FD_BO_NOMAP: */
+--- a/src/gallium/drivers/freedreno/freedreno_util.h
++++ b/src/gallium/drivers/freedreno/freedreno_util.h
+@@ -95,12 +95,11 @@
+ 
+ #include <unistd.h>
+ #include <sys/types.h>
+-#include <sys/syscall.h>
+ 
+ #define DBG(fmt, ...)                                                          \
+    do {                                                                        \
+       if (FD_DBG(MSGS))                                                        \
+-         mesa_logd("%5d: %s:%d: " fmt, ((pid_t)syscall(SYS_gettid)),           \
++         mesa_logd("%5d: %s:%d: " fmt, getpid(), /* no gettid() in iOS */      \
+                                         __func__, __LINE__,                    \
+                                         ##__VA_ARGS__);                        \
+    } while (0)
+Binary files mesa-orig-tmp/src/mesa/glapi/glapi/gen/__pycache__/apiexec.cpython-314.pyc and mesa-src/src/mesa/glapi/glapi/gen/__pycache__/apiexec.cpython-314.pyc differ
+Binary files mesa-orig-tmp/src/mesa/glapi/glapi/gen/__pycache__/gl_XML.cpython-314.pyc and mesa-src/src/mesa/glapi/glapi/gen/__pycache__/gl_XML.cpython-314.pyc differ
+Binary files mesa-orig-tmp/src/mesa/glapi/glapi/gen/__pycache__/glX_XML.cpython-314.pyc and mesa-src/src/mesa/glapi/glapi/gen/__pycache__/glX_XML.cpython-314.pyc differ
+Binary files mesa-orig-tmp/src/mesa/glapi/glapi/gen/__pycache__/license.cpython-314.pyc and mesa-src/src/mesa/glapi/glapi/gen/__pycache__/license.cpython-314.pyc differ
+Binary files mesa-orig-tmp/src/mesa/glapi/glapi/gen/__pycache__/marshal_XML.cpython-314.pyc and mesa-src/src/mesa/glapi/glapi/gen/__pycache__/marshal_XML.cpython-314.pyc differ
+Binary files mesa-orig-tmp/src/mesa/glapi/glapi/gen/__pycache__/static_data.cpython-314.pyc and mesa-src/src/mesa/glapi/glapi/gen/__pycache__/static_data.cpython-314.pyc differ
+Binary files mesa-orig-tmp/src/mesa/glapi/glapi/gen/__pycache__/typeexpr.cpython-314.pyc and mesa-src/src/mesa/glapi/glapi/gen/__pycache__/typeexpr.cpython-314.pyc differ
+Binary files mesa-orig-tmp/src/mesa/main/__pycache__/format_parser.cpython-314.pyc and mesa-src/src/mesa/main/__pycache__/format_parser.cpython-314.pyc differ
+Binary files mesa-orig-tmp/src/mesa/main/__pycache__/get_hash_params.cpython-314.pyc and mesa-src/src/mesa/main/__pycache__/get_hash_params.cpython-314.pyc differ
+Binary files mesa-orig-tmp/src/util/format/__pycache__/u_format_pack.cpython-314.pyc and mesa-src/src/util/format/__pycache__/u_format_pack.cpython-314.pyc differ
+Binary files mesa-orig-tmp/src/util/format/__pycache__/u_format_parse.cpython-314.pyc and mesa-src/src/util/format/__pycache__/u_format_parse.cpython-314.pyc differ
+Binary files mesa-orig-tmp/src/util/perf/__pycache__/u_trace.cpython-314.pyc and mesa-src/src/util/perf/__pycache__/u_trace.cpython-314.pyc differ
+--- a/src/gallium/drivers/freedreno/freedreno_resource.c
++++ b/src/gallium/drivers/freedreno/freedreno_resource.c
+@@ -1689,6 +1689,10 @@
+    else
+       rsc->layout.pitchalign = MAX2(rsc->layout.pitchalign, 5);
+ 
++   /* iOS: many of its surfaces are only read by the GPU, and their rows are shorter than the GMEM alignment allows */
++   if (is_a3xx(screen) && !(prsc->bind & PIPE_BIND_RENDER_TARGET))
++      rsc->layout.pitchalign = 5;
++
+    if (rsc->layout.pitch0 < (prsc->width0 * rsc->layout.cpp) ||
+        fd_resource_pitch(rsc, 0) != rsc->layout.pitch0)
+       return false;
+--- a/src/util/perf/u_trace.c
++++ b/src/util/perf/u_trace.c
+@@ -792,6 +792,7 @@
+ static void
+ cleanup_chunk(void *job, void *gdata, int thread_index)
+ {
++   util_queue_fence_destroy(&((struct u_trace_flush *)job)->fence);
+    u_trace_flush_destroy(job);
+ }
+ 
+@@ -807,6 +808,7 @@
+ 
+    util_dynarray_foreach(&utctx->flushed_traces, struct u_trace_flush *, _flush) {
+       struct u_trace_flush *flush = *_flush;
++      util_queue_fence_init(&flush->fence); /* zeros are only good enough where fences are futexes */
+       util_queue_add_job(&utctx->queue, flush, &flush->fence, process_flush,
+                          cleanup_chunk, TIMESTAMP_BUF_SIZE);
+    }

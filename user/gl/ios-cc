@@ -1,0 +1,25 @@
+#!/bin/bash
+# clang for iOS 9 on armv7 without Apple's SDK; called ios-c++ it compiles C++. For Mesa's build (build_mesa.sh) and our programs.
+#
+# The headers are Zig's (package zig): Apple's published C headers and LLVM's libc++. The libraries in $IOS_LIBS are stand-ins
+# from tools/ios_stubs.py with the names iOS 9.3.5 really has, so a missing function already stops the link.
+set -euo pipefail
+zig=/usr/lib/zig libs=${IOS_LIBS:?the folder made by tools/ios_stubs.py}
+flags=(--target=armv7-apple-ios9.0 -mcpu=cortex-a9 -mfpu=neon -mthumb -fno-stack-protector -nostdinc)
+system=(-isystem "$(clang -print-resource-dir)/include" -isystem "$zig/libc/include/any-darwin-any")
+link=("-fuse-ld=$(command -v x86_64-apple-darwin-ld)" -nostdlib "$libs/libSystem.B.dylib")
+compiler=clang
+if [[ $0 == *++ ]]; then
+    compiler=clang++
+    # Zig sets these when it builds; its libc++ headers leave them open. The annotations make the headers keep to what the
+    # libc++ of iOS 9 has.
+    flags+=(-nostdinc++ "-Wno-#warnings" -D_LIBCPP_ABI_VERSION=1 -D_LIBCPP_ABI_NAMESPACE=__1 -D_LIBCPP_HAS_VENDOR_AVAILABILITY_ANNOTATIONS=1
+        -D_LIBCPP_HARDENING_MODE_DEFAULT=_LIBCPP_HARDENING_MODE_NONE
+        -D_LIBCPP_ASSERTION_SEMANTIC_DEFAULT=_LIBCPP_ASSERTION_SEMANTIC_IGNORE -D_LIBCPP_HAS_THREADS=1 -D_LIBCPP_HAS_MONOTONIC_CLOCK=1)
+    system=(-isystem "$zig/libcxx/include" "${system[@]}")
+    link+=("$libs/libc++.1.dylib")
+fi
+for argument; do
+    case $argument in -c | -E | -S | -M | -MM | -fsyntax-only | --version | --print-*) link=() ;; esac
+done
+exec "$compiler" "${flags[@]}" "${system[@]}" "$@" "${link[@]}"
