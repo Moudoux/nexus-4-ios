@@ -27,9 +27,10 @@ This boots Apple's own 32-bit XNU kernel and the iPhone 4S's user space on the N
 | Internal storage (eMMC) | ✅ |
 | Screen drawn by the GPU, through Mesa's freedreno behind iOS's own OpenGL | ✅ about 26 pictures per second while scrolling |
 | Safari and other apps | ❔ not checked yet |
-| Power and volume buttons, a way to press Home | ❌ next |
+| Power and volume buttons, Home by a swipe up from the bottom edge | ✅ |
 | More than one processor core | ❌ |
-| Sound, Wi-Fi, battery reading, sleep | ❌ |
+| Battery level | ❌ next |
+| Sound, Wi-Fi, charging, system sleep | ❌ |
 
 It is an early port, not a phone to use every day. Every start is from RAM over USB (`fastboot boot`); iOS's files are on `userdata`, which replaces what was there. Runs end by themselves after a few minutes.
 
