@@ -18,14 +18,17 @@ WHERE WE ARE
 - Steps a to h2 of milestone 6 have passed. Safari and other apps haven't been checked.
 
 THIS TASK: THE BATTERY LEVEL (PLAN.md, "When it is done")
-iOS shows an empty, red battery (logs/m5-l-1-0.png). Goal: it shows the real level, and whether the phone is charging. Nothing is read or built, no phone run is approved. Only reading the chip: no charging settings, no voltages.
-Start by reading, then show me the plan before building:
-1. How Linux gets the level [to read, reference/mako-kernel]: drivers/power/pm8921-bms.c (the power chip's battery monitor, on in mako_defconfig; 10 mOhm, BATT_LGE, board-mako-pmic.c:490), pm8xxx-ccadc.c, pm8921-charger.c, and the table for BATT_LGE. Fetch files with
-   git -C reference/mako-kernel show HEAD:PATH. Which registers only have to be read? Does the monitor run after the bootloader? Is voltage alone good enough for a first step?
-2. What iOS asks: the kernel has IOPMPowerSource, AppleARMPMUCharger and AppleHDQGasGauge [their names are in the kernelcache]. xnu/build.py turns the device tree's "charger" off (TOP_OFF). Which driver or properties do powerd and SpringBoard read, and does a low level make iOS shut down or warn?
-3. What 5420Xnu and m0xnu do about it.
+iOS shows an empty, red battery (logs/m5-l-1-0.png). Goal: it shows the real level, and whether the phone is charging. bat1.img ran on the phone (m5-m-1) and did NOT pass: 24 % where Linux says 67 %. Voltage and current are right; the battery sags too much for a level from voltage. NEXT: bat2, not approved yet: rest voltage and charge counter from the chip's battery monitor as Linux does (needs writes to 0x224), and SBShowBatteryLevel for the number. Details: NOTES.md, "Phone run m5-m-1". The battery isn't charged under iOS. Compare with the rescue image's Linux before and after (/sys/class/power_supply, unverified that it is there), do what btn3 left open, unplug USB for 20 s at the very end. Reading is done (NOTES.md, "Battery level: reading"). Only reading the chip: no charging settings, no voltages.
+Plan for bat2 (I haven't said yes to building it yet):
+1. Level as in Linux's pm8921-bms.c (git -C reference/mako-kernel show HEAD:drivers/power/pm8921-bms.c): rest voltage (output 5) and charge counter (outputs 4 low, 3 high; signed 32 bits, negative = into the battery) through 0x230/0x231. Write only 0x224: bit 1 holds the values, bits 2 to 4 choose the output; keep bit 7 (monitor on) and the
+   rest, and put back what the bootloader left (0x95 in m5-m-1, which already selects output 5). Counter: raw * 86.8056 uV * 56 / (32764 * 3600) hours / 10 mOhm, corrected by the gain of the 25 mV reference. No 64-bit or signed division in the small text area (shim.ld).
+2. Linux's details to decide on: at start it takes 51 off the raw rest voltage (not settled at power-on); a trim correction (delta 3 on this phone, about 5 mV; reading it needs writes to another register, so use a constant or leave it out); unusable charge (about 3 points here); adjust_soc's slow correction towards the voltage.
+   Its 0x237 write is for a correction of under 1 mV here: leave it out.
+3. Keep bat1's voltage, current and lines (they are right). SBShowBatteryLevel = true for the number (SEEDS in tools/make_var.py; needs a new root overlay under a new name). Whether iOS keeps the setting is not tried.
+4. Emulator (probe/emulate_buttons.py): model the monitor, and a battery that sags about 0.8 Ohm over minutes. bat1's method must fail with it, bat2's must pass. Also faults: lost answers, counter changing between its halves, rest voltage renewed during the run.
+5. Find out what the 84.8 ms step at the start was (bat1; probably other threads running in between, unverified).
 Take care: only the button thread (xnu/buttons.c) may use the power chip's registers while iOS runs, without a lock. So the battery has to be read in that thread, without delaying the buttons.
-Base: as btn3.img (touchd-btn3, mesatest-gl1b, glbundle4, rootfs-btn3.hfsx, --direct). New names (bat1 and so on); don't overwrite btn1.img to btn3.img.
+Base: as btn3.img (touchd-btn3, mesatest-gl1b, glbundle4, rootfs-btn3.hfsx, --direct). New names (bat2 and so on); don't overwrite btn1.img to btn3.img or bat1.img.
 
 DONE: HOME AND THE BUTTONS (btn1 to btn3; NOTES.md, "Buttons: reading" to "Phone run with power"). Logs m5-j-1, m5-k-1, m5-l-1. Never repeated five times in a row, and scrolling wasn't compared with m6-q-1 again: do both in the next phone run.
 Tests: probe/emulate_buttons_all.sh, probe/emulate_light_all.sh, probe/emulate_display_all.sh, user/touchd_test.c. A run needs about 280 s in iOS (--seconds 280, 400 for run_image.sh): the lock screen takes about 80 s.

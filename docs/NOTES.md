@@ -546,6 +546,65 @@ after three without anything to draw (0x23004424 to 0x23004456), so a lock scree
 - **Not measured:** five times in a row (it was one sleep of 7 s), Settings and Home five times (one Home swipe), and steady scrolling against m6-q-1. The 50 ms per picture in this log isn't scrolling: about 20 pictures per second came
   without a touch until the end, on the Home screen, where the Clock icon's second hand moves [inferred from the last picture].
 
+### Battery level: reading (2026-12-28; built as `bat1`, below; its way to get the level is replaced, see the phone run)
+
+Sources: `reference/mako-kernel` (`5efc0d8`): *bms* `drivers/power/pm8921-bms.c`, *ccadc* `drivers/power/pm8xxx-ccadc.c`, *charger* `drivers/power/pm8921-charger.c`, *adc* `drivers/hwmon/pm8xxx-adc.c`, *board* `board-mako-pmic.c`, *pm8921.h*. All [source] unless marked.
+
+**Reading only isn't enough for the voltage:** a measurement has to be started, which means writing the converter's own registers. None of them belongs to the charger or to a supply.
+
+| What | How | Basis |
+|---|---|---|
+| Battery voltage | converter for the processor, `0x197` to `0x19D`: channel in `0x198` (battery `0x10`, 0.625 V `0xC0`, 1.25 V `0xD0`), `0x19B` = old bits 0-3 with `0x90`, `0x19A` and `0x199` = `0xA0`, then `0x197` = 1, 1, `0x81`; ready at `0x41`; result `0x19D` low, `0x19C` high; then `0x197` = 0 twice | adc:33-79, configure, arb_cntrl; board, channel table |
+| Scale | 625000 uV * (code - code of 0.625 V) / (code of 1.25 V - code of 0.625 V) + 625000 uV, times 3 | adc-scale, `pm8xxx_adc_scale_default` |
+| Current | second converter over the 10 mOhm resistor, `0x190`, `0x192` to `0x196`; 5.42535 uV per step; the same way gives its zero and its 25 mV reference. Here positive is into the battery, in *bms* it is the other way round | ccadc:497, `ccadc.h` |
+| Cable, charging | present state of the lines, as for the power key (`0x1C0`, `0x1C3`): block 1 bit 7 USB valid, bit 5 battery there; block 2 bit 1 fast, bit 0 trickle charging; block 5 bit 2 other supply | pm8921.h; charger, `get_prop_charge_type` |
+| Table | 2100 mAh, 29 voltages for 5 temperatures; 182 mOhm plus 37 for the connection | board, `lge_2100_mako_data`, `rconn_mohm` |
+
+- **Not used:** the charger's state machine (`0x206`) can only be read by writing to a charger register (charger, `pm_chg_get_fsm_state`). Linux's calibration writes the converter's trim (`0x34A` to `0x34D`); we only calculate with zero and reference.
+- **The chip's battery monitor** (`0x224`, `0x230`) counts the charge, but Linux switches it on itself (bms, `pm8921_bms_hw_init`), choosing a value writes `0x224`, and its count needs a good voltage at rest as a start. Whether it runs after the bootloader is not known: read `0x224` in the first run.
+- **Voltage alone isn't good enough** [computed from the table at 25 degrees, 219 mOhm]: 500 mA out of the battery lower it by 110 mV, so 42 % looks like 15 %. The table is flat between 20 and 50 % (3725 to 3831 mV). So the voltage is corrected by the current. What our phone draws isn't measured.
+
+**iOS** [source: Apple's code]
+- `powerd` waits for a service of the class `IOPMPowerSource` (0x8b2c) and reads its properties (0xf1a0): `CurrentCapacity`, `MaxCapacity`, `ExternalConnected`, `ExternalChargeCapable`, `BatteryInstalled`, `IsCharging`, `Voltage`, `Amperage`, `TimeRemaining`, `AtCriticalLevel` and more. SpringBoard asks for the same class (0x26860)
+  and calculates current / maximum capacity (0x29a7a). Without such a service there is nothing to show, which fits the empty battery [inferred].
+- `AppleARMPMUCharger` (name `charger`) and `AppleHDQGasGauge` (`gas-gauge,hdq`) are drivers for the iPhone's own chips. They aren't needed, and `charger` stays off (`TOP_OFF`).
+- **`AtCriticalLevel` = true makes SpringBoard switch the phone off or restart it at once** (0x29f96 to 0x2a080, "Shutting down immediately due to kIOPMPSAtCriticalLevelKey"). The percentage alone only gives the low battery warning, at `lowBatteryLevel` and half of it (0xd8be0). So we never set it.
+- The kernel's functions have names, and 5420Xnu's addresses are right for our kernel: `powerSource` 0x8034aa8c, `updateStatus` 0x8034ad6c, setters 0x8034ae60 to 0x8034b290, `attach` 0x803326dc, `registerService` 0x80333000.
+  `updateStatus` does something only after a change, then tells every program that listens (0x8034adf0). That may wait, so it must not run in the button thread.
+
+**The others:** 5420Xnu (`xnushim5420/battery.c`) and m0xnu (`tools/xnushim/drivers.c:523`) make an `IOPMPowerSource`, attach it to their GPU driver, register it and set the properties, every 5 s in 5420Xnu. Both report percentage and charging as working. Both have a chip that calculates the percentage, and both set
+`AtCriticalLevel` (3 % and 2 %) and change charger settings. We do neither.
+
+### Battery level, as built (`bat1.img`, 2026-12-28; passed in the emulator, wrong level on the phone)
+
+- **Measuring** (`xnu/battery.c`, called by the button thread as the last thing in each 8 ms round): once a second both references, the battery, the current's zero, its 25 mV reference and the current, then the lines. One step per round, no waiting; a lost transfer repeats the step, five in one
+  measurement give it up. It writes `0x190`, `0x192` to `0x194`, `0x197` to `0x19B` and the line selector `0x1C0`, nothing else. The first line in the log shows `0x224` and these registers as the bootloader left them.
+- **Level:** voltage minus current times 219 mOhm, averaged over 32 measurements, then LG's table at 25 degrees. The number moves when the level is more than 0.8 % away from it. The temperature isn't measured.
+- **Charging:** plugged in (USB or wireless), and either the chip says fast or trickle charging or more than 50 mA flow into the battery (4 measurements; it ends below 20).
+- **iOS:** a thread of its own makes the `IOPMPowerSource` after the first 4 measurements, attached to the GPU's service as in 5420Xnu, and tells it changes at most once a second, otherwise once a minute. Without `--gpu` there is nothing to attach it to, so iOS shows no level then.
+- **`TimeRemaining` is always 0** (unknown): with 1 to 19 minutes `powerd` sends a low battery warning (0xabcc to 0xade4) [source]. `AtCriticalLevel` and `AtWarnLevel` are never set. So iOS won't switch off by itself when the battery is empty.
+- **Test:** `probe/emulate_buttons_all.sh firmware/build/bat1`, 25 runs. The buttons and the battery run together, iOS's thread in turns with them; 200 s with a battery that is used, charged, unplugged and nearly empty. The level is compared with the table in the kernel's source. All pass, and the four mistakes in the model
+  are noticed. It found one mistake: a chip that lost one answer at the start, or one in each measurement, gave no level at all.
+- **Not shown by it:** how the real converters behave (their times are guesses), the sign and size of the real current, whether the lines say charging without Linux's setup, and what iOS does with the service.
+- Earlier suites on `bat1`: kernel part 29, programs 17, OpenGL, Mesa, display 154, light 14, storage and `touchd_test`: the same results as `btn3`. Not repeated, because nothing they check has changed: `mesa_drm_test.sh`, `quartz_shaders.sh`.
+- Built with touchd-btn3, mesatest-gl1b, glbundle4, rootfs-btn3.hfsx, `--direct --seconds 280`. Copies from before: `firmware/build/before-bat1`.
+
+#### Phone run m5-m-1 (`bat1.img`, 2026-12-28): the level is wrong, the measuring is right
+
+- **Not passed.** iOS showed 59 % at 8 s and 24 % at 280 s. Linux: 68 % about an hour before, 67 % two minutes after. The pass condition was within 10 points [measured].
+- **What works:** iOS shows the battery and the bolt; pulling and plugging in the cable shows within seconds [seen by the user; log]. 279 of 280 measurements good, one not finished at a report, none dropped. 0 lost jobs, 0 faults, 0 underruns.
+- **The voltage and current are right** [measured]: last values 3664 mV with 345 mA out of the battery. Linux's own first reading right after (its boot log): 3657 mV with 326 mA out.
+- **Why the level is wrong:** the battery's voltage falls much more under load than 219 mOhm explains, and goes on falling for minutes. From Linux's log: 3657 mV at 326 mA out, 4119 mV at 228 mA in, so about 0.8 Ohm over two minutes. No fixed resistance fits both the start and the end of the run.
+  Averaging over 32 s doesn't help. The table at rest is fine.
+- **How Linux gets it right** [source: `pm8921-bms.c`, `read_soc_params_raw`, `calculate_cc_uah`]: the chip keeps the last voltage measured at rest (output 5) and counts the charge since then (outputs 3 and 4), read through `0x230`/`0x231` after choosing the output in `0x224`
+  (bits 2 to 4; one more bit holds the values meanwhile). Level = table(rest voltage) minus counted charge / 2100 mAh. With this run's values from Linux's log: 3892 mV is 59.6 %, counter `0xfd4d881c` is 186 mAh into the battery, together 68.5 %; Linux says 65 % after taking off
+  the charge it calls unusable. The counter went on through the restarts, so it can be read under iOS [measured, for this one run].
+- **The battery isn't charged under iOS** [measured]: 326 to 422 mA flowed out for the whole run, with the cable in and without it, and the chip's charging lines were 0. iOS still draws the bolt, because it is told that the cable is in.
+- **The switch "Battery Percentage" does nothing** [source]: `-[SBStatusBarStateAggregator _updateBatteryItems:]` (0x3f7ee8) shows the number if `showBatteryLevel` is set, or if `hasGasGauge` and `showBatteryPercentage` are both true. `hasGasGauge` is MobileGestalt's `gas-gauge-battery`
+  (function 0x20bb4f14), which looks for a service of the class `AppleHDQGasGaugeControl`, the driver of the iPhone's own chip. We have none. `showBatteryLevel` has the setting `SBShowBatteryLevel` (0x167ea) and needs no such service [not tried].
+- **Longest battery step 84.8 ms**, longest button round 119 ms, both in the first 10 s; later rounds 10 to 40 ms. The time includes other threads running in between, so this is probably the busy start, not the chip [unverified]. The emulator had 30 us.
+- **btn3's open checks weren't done:** no button was pressed (all counts 0), and there was only one short stretch of scrolling, too little to compare with m6-q-1.
+
 ### iOS sends the screen to sleep
 
 In run m5-e-1 the "Hello" screen froze at about 115 s: two swaps without a picture (iOS turning the screen off), then none, while the kernel and vsync went on

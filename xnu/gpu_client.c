@@ -571,8 +571,10 @@ static void close_client(void *object) { /* also after the program has died */
 
 /* ---- the methods of Apple's objects ---- */
 u32 gpu_for_ios; /* build.py --gl sets it */
+void __attribute__((weak)) battery_parent_is(void *service); /* battery.c; not in the tests without iOS */
 int gpu_driver_start(void *self, void *provider) {
     (void)provider;
+    if (battery_parent_is) battery_parent_is(self);
     if (!lock) lock = lock_new();
     set_property(self, "IOUserClientClass", "IMGSGXSharedUserClient");
     say("driver there, %s\n", gpu_for_ios ? "for iOS too" : "not registered");

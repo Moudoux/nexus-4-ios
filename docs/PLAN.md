@@ -207,7 +207,7 @@ Services still crash (NOTES.md, "Normal boot"); that is for the milestones that 
 - [x] Why drawing is slow (`logs/m7-f-2.txt`, NOTES.md "Why it is slow"): the processor is never idle while scrolling, and three loops of Apple's software renderer take about 41 % of its time.
 - [ ] Faster versions of those three loops in QuartzCore, through the overlay (`tools/patch_rootfs.py`). Only if the GPU driver gets stuck, which makes them unnecessary. Test: scrolling in Settings, 14.1 pictures per second before.
 - [ ] 1512 MHz with the L2 at 1134, which needs two supplies raised. Helps, because drawing is limited by the processor: at most 1.47 times.
-- [ ] **Next:** the battery level in iOS (HANDOFF.md).
+- [ ] **Next:** the battery level in iOS (HANDOFF.md; reading done 2026-12-28, NOTES.md, "Battery level: reading"). `bat1.img` ran on the phone (m5-m-1): bolt and unplugging work, voltage and current agree with Linux, but the level is wrong (24 % where Linux says 67 %), and the percentage switch does nothing. Causes found (NOTES.md, "Phone run m5-m-1"). Next is `bat2`: level from the chip's charge counter; not built, needs a yes for writing `0x224`.
 - [ ] Several cores, charging, sound, Wi-Fi, sleep. Phone calls are not a goal.
 
 ## Open questions (for the user)

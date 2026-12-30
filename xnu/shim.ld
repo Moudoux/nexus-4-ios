@@ -3,7 +3,7 @@
  * could land on live kernel code. */
 SECTIONS
 {
-    .driver DRIVER_BASE : { *storage.o(.text*) *emmc.o(.text*) *display.o(.text*) *screen_table.o(.text*) *keystore.o(.text*) *caches.o(.text*) *processes.o(.text*) *speed.o(.text*) *touch.o(.text*) *buttons.o(.text*) *i2c.o(.text*) *light.o(.text*)
+    .driver DRIVER_BASE : { *storage.o(.text*) *emmc.o(.text*) *display.o(.text*) *screen_table.o(.text*) *keystore.o(.text*) *caches.o(.text*) *processes.o(.text*) *speed.o(.text*) *touch.o(.text*) *buttons.o(.text*) *i2c.o(.text*) *light.o(.text*) *battery.o(.text*)
         *gpu.o(.text*) *gpu_run.o(.text*) *gpu_queue.o(.text*) *gpu_client.o(.text*) }
     .text TEXT_BASE : { *(.text*) *(.glue_7*) *(.vfp11_veneer) *(.v4_bx) *(.iplt) }
     .data DATA_BASE : { *(.first) *(.rodata*) *(.data*) *(.bss*) *(COMMON) *(.igot.plt) BYTE(0) }

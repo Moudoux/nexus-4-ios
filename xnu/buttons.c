@@ -7,6 +7,7 @@
  * docs/NOTES.md, "Buttons: reading", has the line numbers. */
 #include "storage.h"
 #include "buttons.h"
+#include "battery.h"
 
 typedef uint32_t u32;
 #define sleep_ms ((void (*)(u32))0x80328fd1)
@@ -24,6 +25,7 @@ enum { POWER_KEY = 0x01C, RESET_ACTION = 0x01E, HARD_RESET = 0x01F, SLEEP_CONTRO
 #define LINES_MOST 200
 
 static uint8_t history[BUTTON_CHANGES];
+static u32 longest_round;
 static u32 changes, pressed, presses[3], releases[3], reads, no_answer, lines, ready;
 
 static void change(u32 now) {
@@ -132,11 +134,16 @@ static void run(void *unused, int result) {
     show(" ", SCAN);
     show(", power key ", POWER_KEY);
     put("\n");
+    battery_start();
     ready = 1;
-    for (;;) {
+    for (u32 at = dgt();;) {
         sleep_ms(8);
         ask_power();
         if (keypad) ask_keypad();
+        battery_step(); /* last, so that it never delays a press of this round */
+        u32 took = dgt() - at;
+        at += took;
+        if (took > longest_round) longest_round = took;
     }
 }
 
@@ -156,5 +163,7 @@ void buttons_report(void) {
     put("[shim] buttons, down and up: power "); put_number(presses[0]); put(" "); put_number(releases[0]);
     put(", volume up "); put_number(presses[1]); put(" "); put_number(releases[1]);
     put(", volume down "); put_number(presses[2]); put(" "); put_number(releases[2]);
-    put("; keypad read "); put_number(reads); put(" times, "); put_number(no_answer); put(" without an answer\n");
+    put("; keypad read "); put_number(reads); put(" times, "); put_number(no_answer); put(" without an answer; longest round "); put_number(longest_round * 4 / 27); put(" us\n");
+    longest_round = 0;
+    battery_report();
 }

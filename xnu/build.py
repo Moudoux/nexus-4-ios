@@ -347,7 +347,7 @@ def shim(work: Path, gpu: bool) -> tuple[bytes, bytes, bytes, dict[str, int]]:
     elf = work / "shim.elf"
     flags = [*CFLAGS, "-mthumb", "-fcall-used-r9", "-fno-builtin"]
     driver = []
-    for name in ("storage", "emmc", "display", "screen_table", "keystore", "caches", "processes", "speed", "touch", "buttons", "i2c", "light"):
+    for name in ("storage", "emmc", "display", "screen_table", "keystore", "caches", "processes", "speed", "touch", "buttons", "i2c", "light", "battery"):
         driver.append(work / f"{name}.o")
         run("arm-none-eabi-gcc", *flags, "-c", HERE / f"{name}.c", "-o", driver[-1])
     for name in ("gpu", "gpu_run", "gpu_queue", "gpu_client") if gpu else ():
