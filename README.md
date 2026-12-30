@@ -29,7 +29,7 @@ This boots Apple's own 32-bit XNU kernel and the iPhone 4S's user space on the N
 | Safari and other apps | ❔ not checked yet |
 | Power and volume buttons, Home by a swipe up from the bottom edge | ✅ |
 | More than one processor core | ❌ |
-| Battery level | ❌ next |
+| Battery | 🚧 iOS notices the cable, but the level is wrong (24 % instead of 67 %). A fix is planned |
 | Sound, Wi-Fi, charging, system sleep | ❌ |
 
 It is an early port, not a phone to use every day. Every start is from RAM over USB (`fastboot boot`); iOS's files are on `userdata`, which replaces what was there. Runs end by themselves after a few minutes.
@@ -51,8 +51,8 @@ It is an early port, not a phone to use every day. Every start is from RAM over 
 | `reference/` (not in the repository) | Source code we read, not ours: the three ports, the Nexus 4 kernel, Qualcomm's bootloader |
 | `backup/` (not in the repository) | The phone's partitions. Private: IMEI and calibration |
 | [tools/make_rescue.py](tools/make_rescue.py) | Makes the rescue image (root shell over USB, no writes) from TWRP |
-| [probe/](probe/) | Our first program: reports what the bootloader leaves behind, on the screen and in a RAM log |
-| [xnu/](xnu/) | The kernel: loader, patches, our code linked into it (`shim.c`, storage in `storage.c` and `emmc.c`), log collector. `build.py` makes the images. Partly from ios-jflte and 5420Xnu |
+| [probe/](probe/) | Our first program: reports what the bootloader leaves behind, on the screen and in a RAM log. Also the emulator tests for the drivers and the GPU code (`emulate_*`) |
+| [xnu/](xnu/) | The kernel: loader, patches, our code linked into it (`shim.c`, and drivers for storage, display, touch, buttons, battery, backlight and GPU), log collector. `build.py` makes the images. Partly from ios-jflte and 5420Xnu |
 | [tools/analysis/](tools/analysis/) | Small scripts for reading the kernel (strings and calls in a range, callers, device tree), iOS's programs (`app_dis.py`) and its library cache (`dsc_class.py`, `dsc_dis.py`) |
 | [tools/unpack_rootfs.py](tools/unpack_rootfs.py) | Decrypts and unpacks the root filesystem from the IPSW, checked against Apple's checksum |
 | [tools/patch_rootfs.py](tools/patch_rootfs.py), [tools/make_var.py](tools/make_var.py) | Change the root filesystem for a normal boot; make the volume for `/private/var` (needs `hfsprogs`) |

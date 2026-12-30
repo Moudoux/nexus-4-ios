@@ -1,6 +1,6 @@
 # Plan
 
-State 2026-12-28: **milestones 0 to 5 done except the buttons**: iOS boots normally from the eMMC with a writable `/private/var`. The lock screen, Home screen and Settings work by touch. The user allows wiping or changing anything on the phone (the
+State 2026-12-28: **milestones 0 to 5 done**: iOS boots normally from the eMMC with a writable `/private/var`. The lock screen, Home screen and Settings work by touch. The user allows wiping or changing anything on the phone (the
 CLAUDE.md exceptions still hold). Background: [NOTES.md](NOTES.md).
 
 Decided: the real kernel, not the Android app (user, 2026-12-27). iOS 9.3.5 (13G36) for the
@@ -10,7 +10,7 @@ iPhone 4S (`iPhone4,1`, `n94ap`), because the existing patches are for that buil
 
 Decided by the user, 2026-12-28. "iOS runs on the Nexus 4" is true already: Apple's real kernel boots, and the lock screen, Home screen and Settings work by touch, drawn by the GPU. The project is **done** when somebody else could be handed the phone for a demo:
 
-- [ ] There is a way to press Home, and the power and volume buttons work (milestone 5).
+- [x] There is a way to press Home, and the power and volume buttons work (milestone 5).
 - [ ] Safari and a few more apps draw correctly (milestone 6; so far only the lock screen, Home screen and Settings were checked).
 - [ ] 30 minutes of normal use without a crash or wrong pixels, and three clean starts in a row. Runs end by themselves after 160 to 300 s so far.
 - [x] Usable speed: 26 pictures per second while scrolling (`logs/m6-q-1.txt`).
@@ -112,7 +112,7 @@ Services still crash (NOTES.md, "Normal boot"); that is for the milestones that 
       `btn1` ran (`logs/m5-j-1.txt`): volume right, power counted a bounce as a press, and swipes from the edges do nothing in iOS. Both causes are in NOTES.md. `btn2` has both fixed: Home by swipe and volume work on the phone (`logs/m5-k-1.txt`). `btn3`: power turns the screen dark and wakes it (NOTES.md, "Phone run with power"). Steps, each with its own image: `btn1` buttons in the log; `btn2` Home and volume into iOS; `btn3` power, with the screen dark and waking. Home, decided by the user on 2026-12-28: a swipe up from the left two thirds of the bottom edge, caught in touchd; the right third stays with iOS (Control Center).
 - [x] How far software drawing gets: about 15 pictures per second, usable but choppy (NOTES.md, "Speed without a GPU driver").
 
-**Pass:** the lock screen, unlocked with a finger. **Passed 2026-12-27.** Buttons are still open.
+**Pass:** the lock screen, unlocked with a finger. **Passed 2026-12-27.** The buttons followed on 2026-12-28.
 
 ## 6. GPU
 
